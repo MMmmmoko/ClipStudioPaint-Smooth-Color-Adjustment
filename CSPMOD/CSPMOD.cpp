@@ -93,7 +93,6 @@ void CSPMOD::OnAttachCSP( uintptr_t moduleHandle)
 
 
 }
-static bool processStarted = false;
 void CSPMOD::OnMainWindowStart()
 {
 #ifdef CSPMOD_PRIVATE
@@ -104,29 +103,6 @@ void CSPMOD::OnMainWindowStart()
 		ColWheelWnd::ShowForm();
 	}
 #endif
-	ui::GlobalManager::Instance().Thread().PostTask(ui::kThreadUI, []() {processStarted = true; });
-
-}
-
-void CSPMOD::OnDetachCSP()
-{
-	if (processStarted&& ui::GlobalManager::Instance().Thread().GetCurrentThreadIdentifier() == ui::kThreadUI)
-	{
-		processStarted = false;
-#ifdef CSPMOD_PRIVATE
-		//关闭所有UI资源
-		bool needSave = false;
-		if (ColWheelWnd::GetCurrentForm())
-		{
-			AppSettings::SetColorWheelOpenWhenStart(true);
-			ColWheelWnd::GetCurrentForm()->SavePos();
-			needSave = true;
-		}
-		if(needSave)
-			AppSettings::GetIns()._DoSave();
-#endif
-		SDL_Log("OnDetachCSP");
-	}
 }
 
 void CSPMOD::CodePatch(void* targetAddr, void* data, size_t datasize)

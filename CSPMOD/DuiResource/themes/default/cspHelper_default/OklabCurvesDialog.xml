@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Window caption="0,0,0,18" use_system_caption="false" layered_window="true"
-        shadow_type="none" shadow_border_color="#CSPColor_CaptionFocus" shadow_attached="true" alpha="255" icon="public/caption/logo.ico">
+        shadow_type="none" shadow_border_color="#CSPColor_CaptionFocus" shadow_attached="true" alpha="255" icon="public/caption/logo.ico"
+		xmlns:xs="http://www.w3.org/2001/XMLSchema"
+		xmlns="http://tempuri.org/NIMDUISchema.xsd"
+		>
     <Class name="curveLabel" font="system_14" normal_text_color="#CSPColor_Content" valign="center"/>
     <Class name="curveButton" width="96" height="30" border_size="1" border_round="2,2"
            border_color="#CSPColor_Separator" normal_text_color="#CSPColor_Content"
-           bkcolor="#CSPColor_ControlBG" hot_color="#CSPColor_Selected" pushed_color="#CSPColor_ButtonPush"/>
+           bkcolor="#CSPColor_ControlBG" hot_color="#CSPColor_Selected" pushed_color="#CSPColor_ButtonPush"  fade_hot="false"/>
     <Class name="curveNumber" width="74" height="26" single_line="true" limit_text="8" text_align="center,vcenter"
            bkcolor="#CSPColor_ControlBG" font="system_14" normal_text_color="#CSPColor_Content"
            border_size="1" border_color="#CSPColor_Separator"/>

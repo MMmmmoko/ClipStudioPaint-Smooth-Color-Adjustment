@@ -156,6 +156,26 @@
     <ClInclude Include="..\Common\AddressGenerator\AddressGenerator.h">
       <Filter>AddressGenerator</Filter>
     </ClInclude>
+    <ClInclude Include="$(CSPMODPrivateRoot)\PaintColor.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\PrivateFeatures.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\DUI\Dialog\ColWheelWnd.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\DUI\Dialog\TestInvertAdjustmentDialog.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\DUI\UserControl\BrushColorBlock.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\DUI\UserControl\LchColorControl.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\DUI\UserControl\LchColorControlContext.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\DUI\UserControl\LchColorControl_Primary.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\FilterPluginHost\ReplaceColor\ReplaceColor.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\FilterPluginHost\ReplaceColor\ReplaceColorContext.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\FilterPluginHost\ReplaceColor\ReplaceColorForm.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\FilterPluginHost\ReplaceColor\ReplaceColorPlugin.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\Graphic\CSPMOD_ColorConvert.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\Graphic\HSVColorConvert.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\OklabCurves.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\Graphic\OklabLayerColor.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\DUI\Dialog\OklabCurvesDialog.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\OklabHueSaturation.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\DUI\Dialog\OklabHueSaturationDialog.h" />
+    <ClInclude Include="$(CSPMODPrivateRoot)\TestInvertAdjustmentLayer.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="dllmain.cpp">
@@ -278,6 +298,75 @@
     <ClCompile Include="..\Common\AddressGenerator\AddressGenerator_ToneCurve.cpp">
       <Filter>AddressGenerator</Filter>
     </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\PaintColor.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\PaintColorAddresses.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\PrivateFeatures.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\DUI\Dialog\ColWheelWnd.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\DUI\Dialog\TestInvertAdjustmentDialog.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\DUI\UserControl\BrushColorBlock.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\DUI\UserControl\LchColorControl.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\DUI\UserControl\LchColorControlContext.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\DUI\UserControl\LchColorControl_Primary.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\FilterPluginHost\FilterPluginHost_Export.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\FilterPluginHost\ReplaceColor\ReplaceColorContext.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\FilterPluginHost\ReplaceColor\ReplaceColorForm.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\FilterPluginHost\ReplaceColor\ReplaceColorPlugin.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\FilterPluginHost\ReplaceColor\ReplaceColor.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\Graphic\CSPMOD_ColorConvert.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\Graphic\HSVColorConvert.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\License.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\TestInvertAdjustmentLayer.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\OklabCurves.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\OklabCanvas.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\DUI\Dialog\OklabCurvesDialog.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\OklabHueSaturation.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="$(CSPMODPrivateRoot)\DUI\Dialog\OklabHueSaturationDialog.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <None Include="..\Common\src\json\json_valueiterator.inl">
@@ -290,6 +379,8 @@
       <Filter>Dui\Lang</Filter>
     </None>
     <None Include="InstallUpdate.ps1" />
+    <None Include="$(CSPMODPrivateRoot)\Graphic\Shaders\HSVConvert.hlsli" />
+    <None Include="$(CSPMODPrivateRoot)\Graphic\Shaders\Tolerance.hlsli" />
   </ItemGroup>
   <ItemGroup>
     <Text Include="DuiResource\lang\english.ini">
@@ -357,6 +448,15 @@
     <FxCompile Include="Graphic\Shaders\AlphaBlurPS.hlsl">
       <Filter>Graphic\Shaders</Filter>
     </FxCompile>
+    <FxCompile Include="$(CSPMODPrivateRoot)\Graphic\Shaders\LchColorControlPrimaryHueCirclePS.hlsl" />
+    <FxCompile Include="$(CSPMODPrivateRoot)\Graphic\Shaders\LchColorControlPrimaryRectanglePS.hlsl" />
+    <FxCompile Include="$(CSPMODPrivateRoot)\Graphic\Shaders\LchColorControlPrimaryTrianglePS.hlsl" />
+    <FxCompile Include="$(CSPMODPrivateRoot)\Graphic\Shaders\LchColorControlPS.hlsl" />
+    <FxCompile Include="$(CSPMODPrivateRoot)\Graphic\Shaders\ReplaceColorGenMaskPS.hlsl" />
+    <FxCompile Include="$(CSPMODPrivateRoot)\Graphic\Shaders\ReplaceColorGenMaskPS_Add.hlsl" />
+    <FxCompile Include="$(CSPMODPrivateRoot)\Graphic\Shaders\ReplaceColorGenMaskPS_Sub.hlsl" />
+    <FxCompile Include="$(CSPMODPrivateRoot)\Graphic\Shaders\ReplaceColorPreviewSelecetAreaPS.hlsl" />
+    <FxCompile Include="$(CSPMODPrivateRoot)\Graphic\Shaders\ReplaceColorPS.hlsl" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="FreeTransformLocator.cpp" />

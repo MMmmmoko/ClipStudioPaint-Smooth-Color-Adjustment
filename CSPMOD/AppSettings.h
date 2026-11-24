@@ -32,7 +32,8 @@ typedef std::string _CatString;
     F(ColorWheel,ItemShow,int64_t,(1+(1<<2)+(1<<3)))\
     F(ColorWheel,WindowRect,SDL_Rect,_defalutReplaceWindowRect)\
     F(ColorWheel,DisplayName,_CatString,"PrimaryMonitor")\
-    F(ColorWheel,DisplayIndex,int64_t,0)
+    F(ColorWheel,DisplayIndex,int64_t,0)\
+    F(ColorWheel,SyncVisibility,bool,true)
 
 //MouseInputArea使用字符串，需要处理显示器名相同的情况
 //有非默认加载写入行为的

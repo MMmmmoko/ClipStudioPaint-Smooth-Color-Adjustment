@@ -51,11 +51,6 @@ BOOL APIENTRY DllMain( HMODULE hModule,
         LoadLibraryA("CSPMOD.dll");
         break;
     }
-    case DLL_THREAD_ATTACH:
-    case DLL_THREAD_DETACH:
-    case DLL_PROCESS_DETACH:
-        CSPMOD::OnDetachCSP();
-        break;
     }
     return TRUE;
 }

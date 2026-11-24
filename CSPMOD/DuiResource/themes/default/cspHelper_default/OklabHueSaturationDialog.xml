@@ -3,11 +3,11 @@
         shadow_type="none" shadow_border_color="#CSPColor_CaptionFocus" shadow_attached="true" alpha="255" icon="public/caption/logo.ico">
     <Class name="hueLabel" font="system_14" normal_text_color="#CSPColor_Content" valign="center"/>
     <Class name="hueButton" width="96" height="30" border_size="1" border_round="2,2"
-           border_color="#CSPColor_Separator" normal_text_color="#CSPColor_Content"
-           bkcolor="#CSPColor_ControlBG" hot_color="#CSPColor_Selected" pushed_color="#CSPColor_ButtonPush"/>
+           border_color="#CSPColor_Separator" normal_text_color="#CSPColor_Content" 
+           bkcolor="#CSPColor_ControlBG" hot_color="#CSPColor_Selected" pushed_color="#CSPColor_ButtonPush"  fade_hot="false"/>
     <Class name="huePicker" width="34" height="30" border_size="1" border_round="2,2"
            border_color="#CSPColor_Separator" bkcolor="#CSPColor_ControlBG"
-           hot_color="#CSPColor_Selected" pushed_color="#CSPColor_ButtonPush"/>
+           hot_color="#CSPColor_Selected" pushed_color="#CSPColor_ButtonPush"  fade_hot="false"/>
     <Class name="hueNumber" width="58" height="26" valign="center" single_line="true" limit_text="5"
            select_all_on_focus="true" text_align="center,vcenter" bkcolor="#CSPColor_ControlBG"
            font="system_14" normal_text_color="#CSPColor_Content" border_size="1" border_color="#CSPColor_Separator"/>

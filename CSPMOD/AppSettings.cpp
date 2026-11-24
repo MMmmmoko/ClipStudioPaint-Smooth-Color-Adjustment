@@ -424,6 +424,11 @@ void AppSettings::_OnColorWheelDisplayIndexChange(const int64_t& value)
 	Save();
 }
 
+void AppSettings::_OnColorWheelSyncVisibilityChange(const bool& value)
+{
+	Save();
+}
+
 
 
 
