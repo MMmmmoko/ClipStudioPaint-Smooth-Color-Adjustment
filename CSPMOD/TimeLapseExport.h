@@ -1,11 +1,11 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 
 
 
 class TimeLapseExport_hook
 {
-public:
 public:
 	static void Init();
 
@@ -15,15 +15,11 @@ public:
 	static bool Available() { return isAvailable; };
 	static void Enable();
 	static void Disable();
-	static bool IsEnabled() { return isEnabled; };
+	static bool IsEnabled() { return isEnabled.load(std::memory_order_relaxed); }
 
 
 private:
 	static inline bool isAvailable = false;
-	static inline bool isEnabled = false;
-
-
-	//对话框
-	static bool ShowExportDialog(uint32_t* videoSize, uint64_t* videoDuration);
+	static inline std::atomic_bool isEnabled{ false };
 };
 

@@ -2,10 +2,12 @@
 #include"CspData.h"
 #include"DUI/CatDuiThread.h"
 
+#include <limits>
+
 
 bool TimeLapseExport_Dlg::ShowModalDlg(uint32_t* pVideoSize, uint64_t* pVideoDuration)
 {
-    bool result;
+    bool result = false;
 
     //没有使用原始的domodal函数，所以需要new
     TimeLapseExport_Dlg* dialog = new TimeLapseExport_Dlg(pVideoSize, pVideoDuration, &result);
@@ -76,7 +78,8 @@ void TimeLapseExport_Dlg::OnInitWindow()
         pBtn_SetSize->AttachClick(UiBind(&TimeLapseExport_Dlg::OnButtonClick, this, std::placeholders::_1));
     }
     uint32_t width, height;
-    if (!CspData::GetCurrentProjCanvasSize(&width, &height)) { pBtn_SetSize->SetEnabled(false); }
+    if (pBtn_SetSize && !CspData::GetCurrentProjCanvasSize(&width, &height))
+        pBtn_SetSize->SetEnabled(false);
 
 
     ui::Button* pBtn_OK = static_cast<ui::Button*>(FindControl(L"btn_OK"));
@@ -141,25 +144,24 @@ bool TimeLapseExport_Dlg::OnButtonClick(const ui::EventArgs& args)
 
     if (controlName == L"btn_OK")
     {
-        uint32_t _videoSize = 0;
-        uint64_t _videoDuration = 0;
-        if (pEdit_VideoSize && pVideoSize)
+        constexpr int64_t nanosecondsPerSecond = 1'000'000'000;
+        const auto size = pEdit_VideoSize ? pEdit_VideoSize->GetTextNumber() : 0;
+        const auto seconds = pEdit_VideoDuration ? pEdit_VideoDuration->GetTextNumber() : -1;
+        const bool allowOriginal = pVideoDuration && *pVideoDuration == 0;
+        if (size <= 0 || size > (std::numeric_limits<uint32_t>::max)() ||
+            seconds < (allowOriginal ? 0 : 1) ||
+            seconds > (std::numeric_limits<int64_t>::max)() / nanosecondsPerSecond)
         {
-            _videoSize = static_cast<uint32_t>(pEdit_VideoSize->GetTextNumber());
-        }
-        if (pEdit_VideoDuration && pVideoDuration)
-        {
-            _videoDuration = pEdit_VideoDuration->GetTextNumber() * 1000'000'000;
-        }
-        if(_videoSize==0|| _videoDuration==0)
-        {
-            *pResult = false;
+            if (pResult)
+                *pResult = false;
             this->CloseWnd();
             return true;
         }
 
-        if (pVideoSize)*pVideoSize = _videoSize;
-        if (pVideoDuration)*pVideoDuration = _videoDuration;
+        if (pVideoSize)
+            *pVideoSize = static_cast<uint32_t>(size);
+        if (pVideoDuration)
+            *pVideoDuration = static_cast<uint64_t>(seconds * nanosecondsPerSecond);
 
         if (pResult)
             *pResult = true;

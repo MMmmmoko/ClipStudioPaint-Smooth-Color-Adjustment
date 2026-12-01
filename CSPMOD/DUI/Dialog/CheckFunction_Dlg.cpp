@@ -7,6 +7,7 @@
 #include"TA_ToneCurve.h"
 #include"LevelsPreview.h"
 #include"FreeTransform.h"
+#include "SimplifyLayerPalette.h"
 #include"TimeLapseExport.h"
 #include"ScriptAction_ApplyEffects.h"
 #include"AppSettings.h"
@@ -121,7 +122,7 @@ void CheckFunction_Dlg::OnInitWindow()
     checkBox_applyeffects->AttachUnSelect(UiBind(&CheckFunction_Dlg::OnCheckBoxClick, this, std::placeholders::_1));
     checkBox_hideNavigatorViewIndicator->AttachUnSelect(UiBind(&CheckFunction_Dlg::OnCheckBoxClick, this, std::placeholders::_1));
 
-    const auto initPreviewCheckbox = [this](const wchar_t* checkboxName, const wchar_t* iconName,
+    const auto initFeatureCheckbox = [this](const wchar_t* checkboxName, const wchar_t* iconName,
         bool available, bool selected) {
         if (auto* icon = FindControl(iconName))
             icon->SetVisible(available);
@@ -137,10 +138,13 @@ void CheckFunction_Dlg::OnInitWindow()
         }
         return checkbox;
     };
-    checkBox_levels = initPreviewCheckbox(L"checkBox_levels", L"supportedIcon_levels",
+    checkBox_levels = initFeatureCheckbox(L"checkBox_levels", L"supportedIcon_levels",
         LevelsPreview::Available(), AppSettings::GetFunctionEnableLevelsPreview());
-    checkBox_freetransform = initPreviewCheckbox(L"checkBox_freetransform", L"supportedIcon_freetransform",
+    checkBox_freetransform = initFeatureCheckbox(L"checkBox_freetransform", L"supportedIcon_freetransform",
         FreeTransform::Available(), AppSettings::GetFunctionEnableFreeTransformPreview());
+    checkBox_simplifyLayerPalette = initFeatureCheckbox(L"checkBox_simplifyLayerPalette",
+        L"supportedIcon_simplifyLayerPalette", SimplifyLayerPalette::Available(),
+        AppSettings::GetFunctionEnableSimplifyLayerPalette());
 
 
     //其他UI控件
@@ -187,6 +191,11 @@ bool CheckFunction_Dlg::OnCheckBoxClick(const ui::EventArgs& args)
     if (checkBox_freetransform && args.GetSender() == checkBox_freetransform)
     {
         AppSettings::SetFunctionEnableFreeTransformPreview(checkBox_freetransform->IsSelected());
+        return true;
+    }
+    if (checkBox_simplifyLayerPalette && args.GetSender() == checkBox_simplifyLayerPalette)
+    {
+        AppSettings::SetFunctionEnableSimplifyLayerPalette(checkBox_simplifyLayerPalette->IsSelected());
         return true;
     }
     if (args.GetSender() == checkBox_timelapseexport)

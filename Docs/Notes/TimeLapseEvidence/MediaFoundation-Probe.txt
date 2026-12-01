@@ -1,0 +1,127 @@
+Media Foundation H.264 headless probe
+Windows 10.0.26200.0
+Python 3.14.2
+mfreadwrite.dll 10.0.26100.9818 (WinBuild.160101.0800) SHA256=B8295795734E17552FE0B9383426ED2543227D5155A2E8F3FF621A544E3CBA4D
+mfh264enc.dll 10.0.26100.9818 (WinBuild.160101.0800) SHA256=B1E793B7F253AA052835C4724B004189988A38CF943779655BB824F2F1501828
+msvproc.dll 10.0.26100.9974 (WinBuild.160101.0800) SHA256=888A44CC30F9FD784D207CEBD3B12776B28BA3DD4F9BA2A57A1AD6C71A347774
+Direct COM class 6ca50344-051a-4ded-9779-a43305165e35 maps to System32\mfh264enc.dll.
+Main profile (77), 30 fps, 16,000,000 bits/s, progressive, 1:1 pixels.
+Direct MFT input is NV12. Sink Writer disables throttling. Level=None omits MF_MT_MPEG2_LEVEL.
+Sink Writer box bytes: size is the big-endian 16-bit width/height from avc1, sps is the initial NAL byte followed by profile_idc/compatibility/level_idc from the avcC SPS, sps_size is the visible size parsed from that SPS after frame cropping, and samples is the stsz sample_count. mfts shows the loaded modules providing each transform's SetOutputType address.
+Commands below are relative to G:\Projects\CSPMOD.
+
+> python CSPMOD/Docs/Notes/TimeLapseEvidence/MediaFoundation-Probe.py direct
+MFT 1920x1080@30 level=None test=00000000 set=00000000 in=00000000 seq=00000001674d4028965603c0113f2e0220000003002000000781b41108a70000000168ce3c80
+MFT 1920x1080@30 level=51   test=00000000 set=00000000 in=00000000 seq=00000001674d4033965603c0113f2e0220000003002000000781b41108a70000000168ce3c80
+MFT 1920x1080@30 level=52   test=00000000 set=00000000 in=00000000 seq=00000001674d4034965603c0113f2e0220000003002000000781b41108a70000000168ce3c80
+MFT 1920x1080@30 level=60   test=00000000 set=00000000 in=00000000 seq=00000001674d403c965603c0113f2e0220000003002000000781b41108a70000000168ce3c80
+MFT 1920x1080@30 level=61   test=00000000 set=00000000 in=00000000 seq=00000001674d403d965603c0113f2e0220000003002000000781b41108a70000000168ce3c80
+MFT 1920x1080@30 level=62   test=00000000 set=00000000 in=00000000 seq=00000001674d403e965603c0113f2e0220000003002000000781b41108a70000000168ce3c80
+MFT 4096x2160@30 level=None test=00000000 set=00000000 in=00000000 seq=00000001674d4034965600800087d80880000003008000001e06d044229c0000000168ce3c80
+MFT 4096x2160@30 level=51   test=00000000 set=C00D36B6 in=- seq=-
+MFT 4096x2160@30 level=52   test=00000000 set=00000000 in=00000000 seq=00000001674d4034965600800087d80880000003008000001e06d044229c0000000168ce3c80
+MFT 4096x2160@30 level=60   test=00000000 set=00000000 in=00000000 seq=00000001674d403c965600800087d80880000003008000001e06d044229c0000000168ce3c80
+MFT 4096x2160@30 level=61   test=00000000 set=00000000 in=00000000 seq=00000001674d403d965600800087d80880000003008000001e06d044229c0000000168ce3c80
+MFT 4096x2160@30 level=62   test=00000000 set=00000000 in=00000000 seq=00000001674d403e965600800087d80880000003008000001e06d044229c0000000168ce3c80
+MFT 3072x3072@30 level=None test=00000000 set=00000000 in=00000000 seq=00000001674d40349656018003036022000003000200000300781b41108a700000000168ce3c80
+MFT 3072x3072@30 level=51   test=00000000 set=C00D36B6 in=- seq=-
+MFT 3072x3072@30 level=52   test=00000000 set=00000000 in=00000000 seq=00000001674d40349656018003036022000003000200000300781b41108a700000000168ce3c80
+MFT 3072x3072@30 level=60   test=00000000 set=00000000 in=00000000 seq=00000001674d403c9656018003036022000003000200000300781b41108a700000000168ce3c80
+MFT 3072x3072@30 level=61   test=00000000 set=00000000 in=00000000 seq=00000001674d403d9656018003036022000003000200000300781b41108a700000000168ce3c80
+MFT 3072x3072@30 level=62   test=00000000 set=00000000 in=00000000 seq=00000001674d403e9656018003036022000003000200000300781b41108a700000000168ce3c80
+MFT 3074x3072@30 level=None test=00000000 set=00000000 in=00000000 seq=00000001674d403c965601820303c4780880000003008000001e06d044229c0000000168ce3c80
+MFT 3074x3072@30 level=51   test=00000000 set=C00D36B6 in=- seq=-
+MFT 3074x3072@30 level=52   test=00000000 set=C00D36B6 in=- seq=-
+MFT 3074x3072@30 level=60   test=00000000 set=00000000 in=00000000 seq=00000001674d403c965601820303c4780880000003008000001e06d044229c0000000168ce3c80
+MFT 3074x3072@30 level=61   test=00000000 set=00000000 in=00000000 seq=00000001674d403d965601820303c4780880000003008000001e06d044229c0000000168ce3c80
+MFT 3074x3072@30 level=62   test=00000000 set=00000000 in=00000000 seq=00000001674d403e965601820303c4780880000003008000001e06d044229c0000000168ce3c80
+MFT 4608x2048@30 level=None test=00000000 set=00000000 in=00000000 seq=00000001674d4034965600900080d80880000003008000001e06d044229c0000000168ce3c80
+MFT 4608x2048@30 level=51   test=00000000 set=C00D36B6 in=- seq=-
+MFT 4608x2048@30 level=52   test=00000000 set=00000000 in=00000000 seq=00000001674d4034965600900080d80880000003008000001e06d044229c0000000168ce3c80
+MFT 4608x2048@30 level=60   test=00000000 set=00000000 in=00000000 seq=00000001674d403c965600900080d80880000003008000001e06d044229c0000000168ce3c80
+MFT 4608x2048@30 level=61   test=00000000 set=00000000 in=00000000 seq=00000001674d403d965600900080d80880000003008000001e06d044229c0000000168ce3c80
+MFT 4608x2048@30 level=62   test=00000000 set=00000000 in=00000000 seq=00000001674d403e965600900080d80880000003008000001e06d044229c0000000168ce3c80
+MFT 4608x2064@30 level=None test=00000000 set=00000000 in=00000000 seq=00000001674d403c965600900081d80880000003008000001e06d044229c0000000168ce3c80
+MFT 4608x2064@30 level=51   test=00000000 set=C00D36B6 in=- seq=-
+MFT 4608x2064@30 level=52   test=00000000 set=C00D36B6 in=- seq=-
+MFT 4608x2064@30 level=60   test=00000000 set=00000000 in=00000000 seq=00000001674d403c965600900081d80880000003008000001e06d044229c0000000168ce3c80
+MFT 4608x2064@30 level=61   test=00000000 set=00000000 in=00000000 seq=00000001674d403d965600900081d80880000003008000001e06d044229c0000000168ce3c80
+MFT 4608x2064@30 level=62   test=00000000 set=00000000 in=00000000 seq=00000001674d403e965600900081d80880000003008000001e06d044229c0000000168ce3c80
+MFT 7680x4320@30 level=None test=00000000 set=00000000 in=00000000 seq=00000001674d403c965600f00043b60220000003002000000781b41108a70000000168ce3c80
+MFT 7680x4320@30 level=51   test=00000000 set=C00D36B6 in=- seq=-
+MFT 7680x4320@30 level=52   test=00000000 set=C00D36B6 in=- seq=-
+MFT 7680x4320@30 level=60   test=00000000 set=00000000 in=00000000 seq=00000001674d403c965600f00043b60220000003002000000781b41108a70000000168ce3c80
+MFT 7680x4320@30 level=61   test=00000000 set=00000000 in=00000000 seq=00000001674d403d965600f00043b60220000003002000000781b41108a70000000168ce3c80
+MFT 7680x4320@30 level=62   test=00000000 set=00000000 in=00000000 seq=00000001674d403e965600f00043b60220000003002000000781b41108a70000000168ce3c80
+
+> python CSPMOD/Docs/Notes/TimeLapseEvidence/MediaFoundation-Probe.py sink 0 I420
+Sink 1920x1080@30 level=None hw=0    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=7275 avcC=4d4028 size=07800438 sps=674d4028 sps_size=1920x1080 samples=2 mfts=msvproc.dll,mfh264enc.dll
+Sink 1920x1080@30 level=52   hw=0    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=7275 avcC=4d4034 size=07800438 sps=674d4034 sps_size=1920x1080 samples=2 mfts=msvproc.dll,mfh264enc.dll
+Sink 1920x1080@30 level=60   hw=0    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=7275 avcC=4d403c size=07800438 sps=674d403c sps_size=1920x1080 samples=2 mfts=msvproc.dll,mfh264enc.dll
+Sink 1920x1080@30 level=62   hw=0    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=7275 avcC=4d403e size=07800438 sps=674d403e sps_size=1920x1080 samples=2 mfts=msvproc.dll,mfh264enc.dll
+Sink 3072x3072@30 level=None hw=0    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=28805 avcC=4d4034 size=0c000c00 sps=674d4034 sps_size=3072x3072 samples=2 mfts=msvproc.dll,mfh264enc.dll
+Sink 3072x3072@30 level=52   hw=0    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=28805 avcC=4d4034 size=0c000c00 sps=674d4034 sps_size=3072x3072 samples=2 mfts=msvproc.dll,mfh264enc.dll
+Sink 3072x3072@30 level=60   hw=0    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=28805 avcC=4d403c size=0c000c00 sps=674d403c sps_size=3072x3072 samples=2 mfts=msvproc.dll,mfh264enc.dll
+Sink 3072x3072@30 level=62   hw=0    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=28805 avcC=4d403e size=0c000c00 sps=674d403e sps_size=3072x3072 samples=2 mfts=msvproc.dll,mfh264enc.dll
+Sink 3074x3072@30 level=None hw=0    profile=77 in=I420 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 3074x3072@30 level=52   hw=0    profile=77 in=I420 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 3074x3072@30 level=60   hw=0    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=28949 avcC=4d403c size=0c020c00 sps=674d403c sps_size=3074x3072 samples=2 mfts=msvproc.dll,mfh264enc.dll
+Sink 3074x3072@30 level=62   hw=0    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=28949 avcC=4d403e size=0c020c00 sps=674d403e sps_size=3074x3072 samples=2 mfts=msvproc.dll,mfh264enc.dll
+Sink 7680x4320@30 level=None hw=0    profile=77 in=I420 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 7680x4320@30 level=52   hw=0    profile=77 in=I420 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 7680x4320@30 level=60   hw=0    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=98356 avcC=4d403c size=1e0010e0 sps=674d403c sps_size=7680x4320 samples=2 mfts=msvproc.dll,mfh264enc.dll
+Sink 7680x4320@30 level=62   hw=0    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=98356 avcC=4d403e size=1e0010e0 sps=674d403e sps_size=7680x4320 samples=2 mfts=msvproc.dll,mfh264enc.dll
+
+> python CSPMOD/Docs/Notes/TimeLapseEvidence/MediaFoundation-Probe.py sink 1 I420
+Sink 1920x1080@30 level=None hw=1    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=1287 avcC=4d4028 size=07800438 sps=674d4028 sps_size=1920x1080 samples=2 mfts=msvproc.dll,nvEncMFTH264x.dll
+Sink 1920x1080@30 level=52   hw=1    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=1287 avcC=4d4034 size=07800438 sps=674d4034 sps_size=1920x1080 samples=2 mfts=msvproc.dll,nvEncMFTH264x.dll
+Sink 1920x1080@30 level=60   hw=1    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=1287 avcC=4d403c size=07800438 sps=674d403c sps_size=1920x1080 samples=2 mfts=msvproc.dll,nvEncMFTH264x.dll
+Sink 1920x1080@30 level=62   hw=1    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=1287 avcC=4d403e size=07800438 sps=674d403e sps_size=1920x1080 samples=2 mfts=msvproc.dll,nvEncMFTH264x.dll
+Sink 3072x3072@30 level=None hw=1    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=2825 avcC=4d4034 size=0c000c00 sps=674d4034 sps_size=3072x3072 samples=2 mfts=msvproc.dll,nvEncMFTH264x.dll
+Sink 3072x3072@30 level=52   hw=1    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=2825 avcC=4d4034 size=0c000c00 sps=674d4034 sps_size=3072x3072 samples=2 mfts=msvproc.dll,nvEncMFTH264x.dll
+Sink 3072x3072@30 level=60   hw=1    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=2825 avcC=4d403c size=0c000c00 sps=674d403c sps_size=3072x3072 samples=2 mfts=msvproc.dll,nvEncMFTH264x.dll
+Sink 3072x3072@30 level=62   hw=1    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=2825 avcC=4d403e size=0c000c00 sps=674d403e sps_size=3072x3072 samples=2 mfts=msvproc.dll,nvEncMFTH264x.dll
+Sink 3074x3072@30 level=None hw=1    profile=77 in=I420 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 3074x3072@30 level=52   hw=1    profile=77 in=I420 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 3074x3072@30 level=60   hw=1    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=2838 avcC=4d403c size=0c020c00 sps=674d403c sps_size=3074x3072 samples=2 mfts=msvproc.dll,nvEncMFTH264x.dll
+Sink 3074x3072@30 level=62   hw=1    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=2838 avcC=4d403e size=0c020c00 sps=674d403e sps_size=3074x3072 samples=2 mfts=msvproc.dll,nvEncMFTH264x.dll
+Sink 7680x4320@30 level=None hw=1    profile=77 in=I420 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 7680x4320@30 level=52   hw=1    profile=77 in=I420 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 7680x4320@30 level=60   hw=1    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=98356 avcC=4d403c size=1e0010e0 sps=674d403c sps_size=7680x4320 samples=2 mfts=msvproc.dll,mfh264enc.dll
+Sink 7680x4320@30 level=62   hw=1    profile=77 in=I420 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=98356 avcC=4d403e size=1e0010e0 sps=674d403e sps_size=7680x4320 samples=2 mfts=msvproc.dll,mfh264enc.dll
+
+> python CSPMOD/Docs/Notes/TimeLapseEvidence/MediaFoundation-Probe.py sink 0 NV12
+Sink 1920x1080@30 level=None hw=0    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=7275 avcC=4d4028 size=07800438 sps=674d4028 sps_size=1920x1080 samples=2 mfts=mfh264enc.dll
+Sink 1920x1080@30 level=52   hw=0    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=7275 avcC=4d4034 size=07800438 sps=674d4034 sps_size=1920x1080 samples=2 mfts=mfh264enc.dll
+Sink 1920x1080@30 level=60   hw=0    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=7275 avcC=4d403c size=07800438 sps=674d403c sps_size=1920x1080 samples=2 mfts=mfh264enc.dll
+Sink 1920x1080@30 level=62   hw=0    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=7275 avcC=4d403e size=07800438 sps=674d403e sps_size=1920x1080 samples=2 mfts=mfh264enc.dll
+Sink 3072x3072@30 level=None hw=0    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=28805 avcC=4d4034 size=0c000c00 sps=674d4034 sps_size=3072x3072 samples=2 mfts=mfh264enc.dll
+Sink 3072x3072@30 level=52   hw=0    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=28805 avcC=4d4034 size=0c000c00 sps=674d4034 sps_size=3072x3072 samples=2 mfts=mfh264enc.dll
+Sink 3072x3072@30 level=60   hw=0    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=28805 avcC=4d403c size=0c000c00 sps=674d403c sps_size=3072x3072 samples=2 mfts=mfh264enc.dll
+Sink 3072x3072@30 level=62   hw=0    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=28805 avcC=4d403e size=0c000c00 sps=674d403e sps_size=3072x3072 samples=2 mfts=mfh264enc.dll
+Sink 3074x3072@30 level=None hw=0    profile=77 in=NV12 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 3074x3072@30 level=52   hw=0    profile=77 in=NV12 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 3074x3072@30 level=60   hw=0    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=28949 avcC=4d403c size=0c020c00 sps=674d403c sps_size=3074x3072 samples=2 mfts=mfh264enc.dll
+Sink 3074x3072@30 level=62   hw=0    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=28949 avcC=4d403e size=0c020c00 sps=674d403e sps_size=3074x3072 samples=2 mfts=mfh264enc.dll
+Sink 7680x4320@30 level=None hw=0    profile=77 in=NV12 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 7680x4320@30 level=52   hw=0    profile=77 in=NV12 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 7680x4320@30 level=60   hw=0    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=98356 avcC=4d403c size=1e0010e0 sps=674d403c sps_size=7680x4320 samples=2 mfts=mfh264enc.dll
+Sink 7680x4320@30 level=62   hw=0    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=98356 avcC=4d403e size=1e0010e0 sps=674d403e sps_size=7680x4320 samples=2 mfts=mfh264enc.dll
+
+> python CSPMOD/Docs/Notes/TimeLapseEvidence/MediaFoundation-Probe.py sink 1 NV12
+Sink 1920x1080@30 level=None hw=1    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=1287 avcC=4d4028 size=07800438 sps=674d4028 sps_size=1920x1080 samples=2 mfts=nvEncMFTH264x.dll
+Sink 1920x1080@30 level=52   hw=1    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=1287 avcC=4d4034 size=07800438 sps=674d4034 sps_size=1920x1080 samples=2 mfts=nvEncMFTH264x.dll
+Sink 1920x1080@30 level=60   hw=1    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=1287 avcC=4d403c size=07800438 sps=674d403c sps_size=1920x1080 samples=2 mfts=nvEncMFTH264x.dll
+Sink 1920x1080@30 level=62   hw=1    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=1287 avcC=4d403e size=07800438 sps=674d403e sps_size=1920x1080 samples=2 mfts=nvEncMFTH264x.dll
+Sink 3072x3072@30 level=None hw=1    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=2825 avcC=4d4034 size=0c000c00 sps=674d4034 sps_size=3072x3072 samples=2 mfts=nvEncMFTH264x.dll
+Sink 3072x3072@30 level=52   hw=1    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=2825 avcC=4d4034 size=0c000c00 sps=674d4034 sps_size=3072x3072 samples=2 mfts=nvEncMFTH264x.dll
+Sink 3072x3072@30 level=60   hw=1    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=2825 avcC=4d403c size=0c000c00 sps=674d403c sps_size=3072x3072 samples=2 mfts=nvEncMFTH264x.dll
+Sink 3072x3072@30 level=62   hw=1    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=2825 avcC=4d403e size=0c000c00 sps=674d403e sps_size=3072x3072 samples=2 mfts=nvEncMFTH264x.dll
+Sink 3074x3072@30 level=None hw=1    profile=77 in=NV12 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 3074x3072@30 level=52   hw=1    profile=77 in=NV12 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 3074x3072@30 level=60   hw=1    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=2838 avcC=4d403c size=0c020c00 sps=674d403c sps_size=3074x3072 samples=2 mfts=nvEncMFTH264x.dll
+Sink 3074x3072@30 level=62   hw=1    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=2838 avcC=4d403e size=0c020c00 sps=674d403e sps_size=3074x3072 samples=2 mfts=nvEncMFTH264x.dll
+Sink 7680x4320@30 level=None hw=1    profile=77 in=NV12 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 7680x4320@30 level=52   hw=1    profile=77 in=NV12 add/set/begin/final=00000000/C00D36B4/-/- writes= mp4=0 avcC=- size=- sps=- sps_size=- samples=0 mfts=
+Sink 7680x4320@30 level=60   hw=1    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=98356 avcC=4d403c size=1e0010e0 sps=674d403c sps_size=7680x4320 samples=2 mfts=mfh264enc.dll
+Sink 7680x4320@30 level=62   hw=1    profile=77 in=NV12 add/set/begin/final=00000000/00000000/00000000/00000000 writes=00000000,00000000 mp4=98356 avcC=4d403e size=1e0010e0 sps=674d403e sps_size=7680x4320 samples=2 mfts=mfh264enc.dll

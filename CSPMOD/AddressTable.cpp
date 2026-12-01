@@ -19,9 +19,9 @@ namespace
 {
 // Increment when the address table format or locator results change.
 #ifdef CSPMOD_PRIVATE
-constexpr unsigned tableSchema = 33;
+constexpr unsigned tableSchema = 37;
 #else
-constexpr unsigned tableSchema = 34;
+constexpr unsigned tableSchema = 38;
 #endif
 constexpr auto tableName = L"CSPAddrTable.json";
 constexpr auto logName = L"CSPAddrTable.build.log";

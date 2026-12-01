@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #pragma comment(lib, "d3d11.lib")
@@ -49,6 +50,10 @@ using EndFunc = void(*)(void*, void*, void*, int);
 using DragFunc = void(*)(void*, const void*);
 using CanvasRefreshFunc = void(*)(SharedCanvas*, const Rect*);
 using TransformFunc = int(*)(SharedImage*, SharedImage*, const Rect*, const double*, const Rect*, int, int);
+using RotatedRasterFunc = void(*)(void*, SharedImage*, SharedImage*, uint64_t, uint64_t,
+    const Rect*, double, double, int, const Rect*);
+using AxisRasterFunc = void(*)(void*, SharedImage*, SharedImage*, uint64_t, uint64_t,
+    const Rect*, double, double, int, const Rect*, int);
 using NearestFunc = void(*)(void*, void*, int, int, int, int, const double*);
 using LinearFunc = void(*)(void*, void*, int, int, int, int, const double*, int);
 using SelectTileFunc = int(*)(void*, int, int);
@@ -63,8 +68,9 @@ DragFunc originalMove = nullptr;
 DragFunc originalDerivedMove = nullptr;
 CanvasRefreshFunc refreshCanvas = nullptr;
 TransformFunc originalTransform = nullptr;
+RotatedRasterFunc originalRotatedRaster = nullptr;
+AxisRasterFunc originalAxisRaster = nullptr;
 NearestFunc originalNearest = nullptr;
-NearestFunc originalOversample = nullptr;
 LinearFunc originalLinear = nullptr;
 SelectTileFunc selectTile = nullptr;
 PixelFunc alphaPixels = nullptr;
@@ -122,17 +128,54 @@ struct PreviewCounts
     unsigned cpuFallbackTiles = 0;
 };
 
+struct SamplingMeasurement
+{
+    uint64_t sourcePixels = 0;
+    uint64_t gpuPixels = 0;
+    uint64_t cpuPixels = 0;
+    bool matrixSeen = false;
+    bool projective = false;
+    PreviewClock::duration sourceReadTime{};
+    PreviewClock::duration gpuTime{};
+    PreviewClock::duration gpuMapTime{};
+    PreviewClock::duration cpuTime{};
+};
+
+struct RasterMeasurement
+{
+    unsigned calls = 0;
+    PreviewClock::duration time{};
+};
+
+struct DragMeasurement
+{
+    unsigned inputs = 0;
+    unsigned affine = 0;
+    unsigned projective = 0;
+    uint64_t dirtyPixels = 0;
+    PreviewClock::duration inputTime{};
+    PreviewClock::duration maxInputTime{};
+    PreviewClock::duration quadTime{};
+    SamplingMeasurement sampling;
+    RasterMeasurement axisRaster, rotatedRaster;
+};
+
 wchar_t previewLogPath[1024]{};
 std::mutex previewMeasurementMutex;
 std::atomic<const void*> measuredSession{nullptr};
+std::atomic<unsigned> activeMeasurementId{0};
 PreviewClock::time_point measurementStart;
 const char* measuredGesture = nullptr;
+int measuredHandle = 0;
+bool measuredCtrl = false;
 unsigned measurementId = 0;
 PreviewCounts measurementTotal;
+DragMeasurement dragMeasurement;
 enum class PreviewFailure { DestinationFormat, DestinationPlanes, OutputSize, SamplerLayout, SourceBounds,
-    SourcePlanes, Device, Compute, Allocation, OutputMismatch, Quality, Count };
+    SourceWork, SourcePlanes, Device, GpuBusy, Compute, Allocation, OutputMismatch, Quality, Count };
 constexpr const char* previewFailureNames[] = {"destination_format", "destination_planes", "output_size",
-    "sampler_layout", "source_bounds", "source_planes", "device", "compute", "allocation", "output_mismatch", "quality"};
+    "sampler_layout", "source_bounds", "source_work", "source_planes", "device", "gpu_busy", "compute", "allocation",
+    "output_mismatch", "quality"};
 static_assert(std::size(previewFailureNames) == static_cast<size_t>(PreviewFailure::Count));
 std::array<unsigned, std::size(previewFailureNames)> measurementFailures;
 struct SamplerLayout
@@ -144,7 +187,7 @@ PreviewClock::duration totalRefreshTime;
 PreviewClock::duration longestRefresh;
 std::array<PreviewCounts, 60> measurementSeconds;
 
-void StartPreviewMeasurement(const void* session, const char* gesture, PreviewClock::time_point now)
+void StartPreviewMeasurement(const void* session, const char* gesture, int handle, PreviewClock::time_point now)
 {
     if (!previewLogPath[0] || measuredSession.load())
         return;
@@ -152,14 +195,75 @@ void StartPreviewMeasurement(const void* session, const char* gesture, PreviewCl
     if (measuredSession.load())
         return;
     measuredGesture = gesture;
+    measuredHandle = handle;
+    measuredCtrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
     measurementStart = now;
     measurementTotal = {};
+    dragMeasurement = {};
     totalRefreshTime = {};
     longestRefresh = {};
     measurementFailures.fill(0);
     rejectedSampler = {};
     measurementSeconds.fill({});
+    activeMeasurementId.store(++measurementId);
     measuredSession.store(session);
+}
+
+void MeasureInput(const void* session, PreviewClock::duration elapsed, const Rect& dirty)
+{
+    if (measuredSession.load() != session)
+        return;
+    std::lock_guard lock(previewMeasurementMutex);
+    if (measuredSession.load() == session)
+    {
+        ++dragMeasurement.inputs;
+        dragMeasurement.inputTime += elapsed;
+        dragMeasurement.maxInputTime = (std::max)(dragMeasurement.maxInputTime, elapsed);
+        dragMeasurement.dirtyPixels += static_cast<uint64_t>(dirty.Width()) * dirty.Height();
+    }
+}
+
+void MeasureSampling(unsigned id, const SamplingMeasurement& sample, PreviewClock::duration elapsed)
+{
+    std::lock_guard lock(previewMeasurementMutex);
+    if (activeMeasurementId.load() != id)
+        return;
+    dragMeasurement.quadTime += elapsed;
+    dragMeasurement.affine += sample.matrixSeen && !sample.projective;
+    dragMeasurement.projective += sample.matrixSeen && sample.projective;
+    auto& total = dragMeasurement.sampling;
+    total.sourcePixels += sample.sourcePixels;
+    total.gpuPixels += sample.gpuPixels;
+    total.cpuPixels += sample.cpuPixels;
+    total.sourceReadTime += sample.sourceReadTime;
+    total.gpuTime += sample.gpuTime;
+    total.gpuMapTime += sample.gpuMapTime;
+    total.cpuTime += sample.cpuTime;
+}
+
+unsigned CurrentMeasurementId(const void* session)
+{
+    const auto id = activeMeasurementId.load();
+    return id && session && measuredSession.load() == session ? id : 0;
+}
+
+template<typename Call>
+void ProfileRaster(RasterMeasurement DragMeasurement::*path, Call call)
+{
+    const auto id = CurrentMeasurementId(activeSession.load());
+    const auto start = id ? PreviewClock::now() : PreviewClock::time_point{};
+    call();
+    if (id)
+    {
+        const auto elapsed = PreviewClock::now() - start;
+        std::lock_guard lock(previewMeasurementMutex);
+        if (activeMeasurementId.load() == id)
+        {
+            auto& raster = dragMeasurement.*path;
+            ++raster.calls;
+            raster.time += elapsed;
+        }
+    }
 }
 
 void CountPreview(const void* session, unsigned PreviewCounts::*counter, unsigned count = 1,
@@ -200,6 +304,7 @@ void FinishPreviewMeasurement()
     std::lock_guard lock(previewMeasurementMutex);
     if (!measuredSession.exchange(nullptr))
         return;
+    const unsigned id = activeMeasurementId.exchange(0);
     const double seconds = std::chrono::duration<double>(end - measurementStart).count();
     if (seconds <= 0)
         return;
@@ -209,13 +314,28 @@ void FinishPreviewMeasurement()
         SDL_Log("Could not write the Free Transform preview measurement.");
         return;
     }
-    const unsigned id = ++measurementId;
     fprintf(log, "drag=%u gesture=%s elapsed=%.6f refreshes=%u gpu_batches=%u quad_calls=%u eligible_calls=%u "
         "cpu_fallback_tiles=%u refresh_total_ms=%.2f refresh_max_ms=%.2f\n",
         id, measuredGesture, seconds, measurementTotal.refreshes, measurementTotal.gpuBatches,
         measurementTotal.quadCalls, measurementTotal.eligibleCalls, measurementTotal.cpuFallbackTiles,
         std::chrono::duration<double, std::milli>(totalRefreshTime).count(),
         std::chrono::duration<double, std::milli>(longestRefresh).count());
+    const auto ms = [](PreviewClock::duration elapsed) { return std::chrono::duration<double, std::milli>(elapsed).count(); };
+    const auto& work = dragMeasurement;
+    const auto& sampling = work.sampling;
+    fprintf(log, "drag=%u handle=%d ctrl=%d input_calls=%u input_total_ms=%.3f input_max_ms=%.3f dirty_pixels=%llu "
+        "quad_total_ms=%.3f affine_batches=%u projective_batches=%u source_pixels=%llu gpu_pixels=%llu "
+        "cpu_tile_pixels=%llu source_read_ms=%.3f gpu_total_ms=%.3f gpu_map_ms=%.3f\n",
+        id, measuredHandle, static_cast<int>(measuredCtrl), work.inputs, ms(work.inputTime), ms(work.maxInputTime),
+        static_cast<unsigned long long>(work.dirtyPixels), ms(work.quadTime), work.affine, work.projective,
+        static_cast<unsigned long long>(sampling.sourcePixels), static_cast<unsigned long long>(sampling.gpuPixels),
+        static_cast<unsigned long long>(sampling.cpuPixels), ms(sampling.sourceReadTime),
+        ms(sampling.gpuTime), ms(sampling.gpuMapTime));
+    fprintf(log, "drag=%u axis_raster_hook=%d rotated_raster_hook=%d axis_raster_calls=%u axis_raster_ms=%.3f "
+        "rotated_raster_calls=%u rotated_raster_ms=%.3f quad_cpu_tile_ms=%.3f\n", id,
+        static_cast<int>(originalAxisRaster != nullptr), static_cast<int>(originalRotatedRaster != nullptr),
+        work.axisRaster.calls, ms(work.axisRaster.time),
+        work.rotatedRaster.calls, ms(work.rotatedRaster.time), ms(sampling.cpuTime));
     for (size_t i = 0; i < measurementFailures.size(); ++i)
         if (measurementFailures[i])
             fprintf(log, "drag=%u fallback=%s count=%u\n", id, previewFailureNames[i], measurementFailures[i]);
@@ -305,6 +425,15 @@ struct TransformConstants
 };
 
 static_assert(sizeof(TransformConstants) == 80);
+
+bool CanPackSource(const TransformConstants& constants)
+{
+    const auto sourcePixels = static_cast<uint64_t>(constants.sourceSize[0]) * constants.sourceSize[1];
+    const auto outputPixels = static_cast<uint64_t>(constants.outputSize[0]) * constants.outputSize[1];
+    // The native sampler needs at most four neighboring texels for bilinear
+    // output. Packing a much larger rectangle defeats the GPU preview.
+    return sourcePixels <= 4 * outputPixels;
+}
 
 bool SourceBounds(const Rect& source, const Rect& output, const double* matrix,
     Rect& input, TransformConstants& constants)
@@ -452,18 +581,52 @@ public:
         return ready && SUCCEEDED(device->GetDeviceRemovedReason());
     }
 
-    bool Render(const TransformConstants& parameters, const std::vector<Pixel>& source,
-        std::vector<Pixel>& result)
+    std::optional<PreviewFailure> TryRender(const TransformConstants& parameters, void* preparedSourceView,
+        const Rect& sourceBounds, int colorSize,
+        std::vector<Pixel>& result, SamplingMeasurement* measurement)
     {
         if (!Available())
-            return false;
+            return PreviewFailure::Device;
 
-        std::unique_lock<std::timed_mutex> lock(mutex, std::defer_lock);
-        if (!lock.try_lock_for(std::chrono::milliseconds(2)))
-            return false;
-        if (!Textures(parameters))
-            return false;
+        // Native workers may submit several layers at once. Claim the shared
+        // context before packing pixels and let competing workers sample natively.
+        std::unique_lock lock(mutex, std::try_to_lock);
+        if (!lock)
+            return PreviewFailure::GpuBusy;
 
+        const auto textureStart = measurement ? PreviewClock::now() : PreviewClock::time_point{};
+        const bool texturesReady = Textures(parameters);
+        if (measurement)
+            measurement->gpuTime += PreviewClock::now() - textureStart;
+        if (!texturesReady)
+            return PreviewFailure::Compute;
+
+        std::vector<Pixel> source;
+        const auto readStart = measurement ? PreviewClock::now() : PreviewClock::time_point{};
+        const bool read = ReadSource(preparedSourceView, sourceBounds, colorSize, source);
+        if (measurement)
+            measurement->sourceReadTime += PreviewClock::now() - readStart;
+        if (!read)
+            return PreviewFailure::SourcePlanes;
+
+        const auto renderStart = measurement ? PreviewClock::now() : PreviewClock::time_point{};
+        const bool rendered = Dispatch(parameters, source, result, measurement);
+        if (measurement)
+        {
+            measurement->sourcePixels += source.size();
+            measurement->gpuTime += PreviewClock::now() - renderStart;
+            if (rendered)
+                measurement->gpuPixels += result.size();
+        }
+        if (!rendered)
+            return PreviewFailure::Compute;
+        return std::nullopt;
+    }
+
+private:
+    bool Dispatch(const TransformConstants& parameters, const std::vector<Pixel>& source,
+        std::vector<Pixel>& result, SamplingMeasurement* measurement)
+    {
         const D3D11_BOX sourceBox{0, 0, 0, parameters.sourceSize[0], parameters.sourceSize[1], 1};
         context->UpdateSubresource(input.Get(), 0, &sourceBox, source.data(), parameters.sourceSize[0] * sizeof(Pixel), 0);
         context->UpdateSubresource(constants.Get(), 0, nullptr, &parameters, 0, 0);
@@ -480,7 +643,11 @@ public:
         const size_t width = parameters.outputSize[0], height = parameters.outputSize[1];
         result.resize(width * height);
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        const auto mapStart = measurement ? PreviewClock::now() : PreviewClock::time_point{};
+        const HRESULT mapResult = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+        if (measurement)
+            measurement->gpuMapTime += PreviewClock::now() - mapStart;
+        if (FAILED(mapResult))
             return false;
         const auto* row = static_cast<const uint8_t*>(mapped.pData);
         for (size_t y = 0; y < height; ++y)
@@ -489,7 +656,6 @@ public:
         return true;
     }
 
-private:
     bool Initialize()
     {
         const D3D_FEATURE_LEVEL required = D3D_FEATURE_LEVEL_11_0;
@@ -565,7 +731,7 @@ private:
         return true;
     }
 
-    std::timed_mutex mutex;
+    std::mutex mutex;
     std::once_flag initialization;
     bool ready = false;
     ComPtr<ID3D11Device> device;
@@ -587,12 +753,12 @@ Compute& PreviewDevice()
 struct Preview
 {
     const void* session = nullptr;
+    SamplingMeasurement* measurement = nullptr;
     Rect output{};
     void* nativeContext = nullptr;
     bool attempted = false;
     bool rendered = false;
     bool bilinear = false;
-    bool reducedQuality = false;
     int colorSize = 0;
     int writtenColorBytes = 0;
     unsigned cpuFallbackTiles = 0;
@@ -638,15 +804,13 @@ bool PreparePreview(Preview& frame, void* state, const double* matrix, bool bili
     TransformConstants constants{};
     if (!SourceBounds(clip, frame.output, matrix, input, constants))
         return fail(PreviewFailure::SourceBounds);
-    auto& gpu = PreviewDevice();
-    if (!gpu.Available())
-        return fail(PreviewFailure::Device);
+    if (!CanPackSource(constants))
+        return fail(PreviewFailure::SourceWork);
 
     constants.bilinear = bilinear ? 1u : 0u;
-    std::vector<Pixel> source;
-    if (!ReadSource(sourceView, input, sourceColorBytes, source))
-        return fail(PreviewFailure::SourcePlanes);
-    return gpu.Render(constants, source, frame.pixels) || fail(PreviewFailure::Compute);
+    const auto failure = PreviewDevice().TryRender(constants, sourceView, input, sourceColorBytes,
+        frame.pixels, frame.measurement);
+    return !failure || fail(*failure);
 }
 
 bool TryBlit(void* state, void* destination, int x, int y, int width, int height,
@@ -659,6 +823,13 @@ bool TryBlit(void* state, void* destination, int x, int y, int width, int height
         return false;
     const Rect tile{x, y, x + width, y + height};
     auto& frame = *preview;
+    if (frame.attempted && !frame.rendered)
+        return false;
+    if (frame.measurement && !frame.measurement->matrixSeen)
+    {
+        frame.measurement->matrixSeen = true;
+        frame.measurement->projective = std::abs(matrix[6]) > 1e-12 || std::abs(matrix[7]) > 1e-12;
+    }
     const auto fail = [&](PreviewFailure reason) {
         CountPreviewFailure(frame.session, reason);
         return false;
@@ -758,7 +929,8 @@ void EndHook(void* document, void* canvas, void* data, int cancel)
     originalEnd(document, canvas, data, cancel);
 }
 
-void RequestDragRefresh(const void* session, void* manipulator, const void* event, bool move)
+void RequestDragRefresh(const void* session, void* manipulator, const void* event, bool move,
+    PreviewClock::duration inputTime)
 {
     if (!enabled || !event || dragRefresh.refreshing)
         return;
@@ -802,14 +974,17 @@ void RequestDragRefresh(const void* session, void* manipulator, const void* even
     auto canvas = Read<SharedCanvas>(event);
     if (!canvas.canvas || !canvas.control)
         return;
-
     auto& pending = dragRefresh.dirty;
     pending = pending.left == pending.right ? dirty :
         Rect{(std::min)(pending.left, dirty.left), (std::min)(pending.top, dirty.top),
              (std::max)(pending.right, dirty.right), (std::max)(pending.bottom, dirty.bottom)};
     const auto now = std::chrono::steady_clock::now();
-    if (held)
-        StartPreviewMeasurement(session, move ? "move" : (handle == 4 ? "rotate" : (isFree ? "quad" : "scale")), now);
+    if (previewLogPath[0] && held)
+    {
+        StartPreviewMeasurement(session, move ? "move" : (handle == 4 ? "rotate" : (isFree ? "quad" : "scale")),
+            handle, now);
+        MeasureInput(session, inputTime, dirty);
+    }
     if (now < dragRefresh.next)
         return;
 
@@ -825,42 +1000,40 @@ void RequestDragRefresh(const void* session, void* manipulator, const void* even
         CountPreview(session, &PreviewCounts::refreshes, 1, PreviewClock::now() - now);
 }
 
+void CallDrag(DragFunc original, void* manipulator, const void* event, bool move, bool derived)
+{
+    CheckPreviewDragEnd(event, move);
+    const auto session = activeSession.load();
+    const bool requestRefresh = derived || derivedDragDepth == 0;
+    const bool measure = requestRefresh && previewLogPath[0];
+    const auto start = measure ? PreviewClock::now() : PreviewClock::time_point{};
+    if (derived)
+        ++derivedDragDepth;
+    original(manipulator, event);
+    if (derived)
+        --derivedDragDepth;
+    if (requestRefresh)
+        RequestDragRefresh(session, manipulator, event, move, measure ? PreviewClock::now() - start : PreviewClock::duration{});
+}
+
 void DragHook(void* manipulator, const void* event)
 {
-    CheckPreviewDragEnd(event, false);
-    const auto session = activeSession.load();
-    originalDrag(manipulator, event);
-    if (derivedDragDepth == 0)
-        RequestDragRefresh(session, manipulator, event, false);
+    CallDrag(originalDrag, manipulator, event, false, false);
 }
 
 void DerivedDragHook(void* manipulator, const void* event)
 {
-    CheckPreviewDragEnd(event, false);
-    const auto session = activeSession.load();
-    ++derivedDragDepth;
-    originalDerivedDrag(manipulator, event);
-    --derivedDragDepth;
-    RequestDragRefresh(session, manipulator, event, false);
+    CallDrag(originalDerivedDrag, manipulator, event, false, true);
 }
 
 void MoveHook(void* manipulator, const void* event)
 {
-    CheckPreviewDragEnd(event, true);
-    const auto session = activeSession.load();
-    originalMove(manipulator, event);
-    if (derivedDragDepth == 0)
-        RequestDragRefresh(session, manipulator, event, true);
+    CallDrag(originalMove, manipulator, event, true, false);
 }
 
 void DerivedMoveHook(void* manipulator, const void* event)
 {
-    CheckPreviewDragEnd(event, true);
-    const auto session = activeSession.load();
-    ++derivedDragDepth;
-    originalDerivedMove(manipulator, event);
-    --derivedDragDepth;
-    RequestDragRefresh(session, manipulator, event, true);
+    CallDrag(originalDerivedMove, manipulator, event, true, true);
 }
 
 int TransformHook(SharedImage* destination, SharedImage* source, const Rect* sourceClip,
@@ -869,63 +1042,82 @@ int TransformHook(SharedImage* destination, SharedImage* source, const Rect* sou
     Preview frame;
     const auto session = activeSession.load();
     const bool fromQuad = _ReturnAddress() == quadReturn;
+    SamplingMeasurement sampling;
+    const auto id = fromQuad ? CurrentMeasurementId(session) : 0;
+    const bool measure = id != 0;
+    const auto start = measure ? PreviewClock::now() : PreviewClock::time_point{};
+    if (measure)
+        frame.measurement = &sampling;
     if (fromQuad)
         CountPreview(session, &PreviewCounts::quadCalls);
     int mode = 0;
-    if (enabled && session && fromQuad && flags == 0 && quality >= 0 && quality <= 3 &&
+    // GPU preview supports the native nearest and bilinear modes at full resolution.
+    if (enabled && session && fromQuad && flags == 0 && (quality == 0 || quality == 1) &&
         destination && source && destination->image != source->image && quad && outputClip &&
         session == GetSession(&mode) && (mode == 4 || freeDragMode.load()))
-    {
-        // For expensive interpolation modes, use bilinear while dragging. The native
-        // quality is still passed to the dispatcher and retained on every CPU fallback.
-        frame.reducedQuality = quality >= 2 && (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
-        if (quality <= 1 || frame.reducedQuality)
-            frame.session = session;
-    }
+        frame.session = session;
 
-    const bool measure = frame.session && measuredSession.load() == frame.session;
-    if (measure)
+    if (measure && frame.session)
         CountPreview(session, &PreviewCounts::eligibleCalls);
     PreviewScope scope(frame.session ? &frame : nullptr);
     const int result = originalTransform(destination, source, sourceClip, quad, outputClip, quality, flags);
-    if (measure && frame.cpuFallbackTiles)
-        CountPreview(session, &PreviewCounts::cpuFallbackTiles, frame.cpuFallbackTiles);
+    if (measure)
+    {
+        MeasureSampling(id, sampling, PreviewClock::now() - start);
+        if (frame.cpuFallbackTiles)
+            CountPreview(session, &PreviewCounts::cpuFallbackTiles, frame.cpuFallbackTiles);
+    }
     return result;
+}
+
+void AxisRasterHook(void* geometry, SharedImage* destination, SharedImage* source, uint64_t point1, uint64_t point2,
+    const Rect* rect1, double scale1, double scale2, int flag1, const Rect* rect2, int flag2)
+{
+    ProfileRaster(&DragMeasurement::axisRaster, [&] {
+        originalAxisRaster(geometry, destination, source, point1, point2, rect1, scale1, scale2, flag1, rect2, flag2);
+    });
+}
+
+void RotatedRasterHook(void* geometry, SharedImage* destination, SharedImage* source, uint64_t point1, uint64_t point2,
+    const Rect* rect1, double scale1, double scale2, int flag1, const Rect* rect2)
+{
+    ProfileRaster(&DragMeasurement::rotatedRaster, [&] {
+        originalRotatedRaster(geometry, destination, source, point1, point2, rect1, scale1, scale2, flag1, rect2);
+    });
+}
+
+template<typename Call>
+void SampleNativeTile(int width, int height, Call call)
+{
+    if (preview)
+        ++preview->cpuFallbackTiles;
+    auto* measurement = preview ? preview->measurement : nullptr;
+    const auto start = measurement ? PreviewClock::now() : PreviewClock::time_point{};
+    call();
+    if (measurement)
+    {
+        measurement->cpuTime += PreviewClock::now() - start;
+        if (width > 0 && height > 0)
+            measurement->cpuPixels += static_cast<uint64_t>(width) * height;
+    }
 }
 
 void NearestHook(void* state, void* destination, int x, int y, int width, int height, const double* matrix)
 {
     if (!TryBlit(state, destination, x, y, width, height, matrix, false))
     {
-        if (preview)
-            ++preview->cpuFallbackTiles;
-        originalNearest(state, destination, x, y, width, height, matrix);
+        SampleNativeTile(width, height, [&] { originalNearest(state, destination, x, y, width, height, matrix); });
     }
 }
 
 void LinearHook(void* state, void* destination, int x, int y, int width, int height,
     const double* matrix, int quality)
 {
-    const bool previewQuality = quality == 1 || (quality == 2 && preview && preview->reducedQuality);
-    if (!previewQuality || !TryBlit(state, destination, x, y, width, height, matrix, true))
+    if (quality != 1 || !TryBlit(state, destination, x, y, width, height, matrix, true))
     {
-        if (preview)
-        {
-            ++preview->cpuFallbackTiles;
-            if (!previewQuality)
-                CountPreviewFailure(preview->session, PreviewFailure::Quality);
-        }
-        originalLinear(state, destination, x, y, width, height, matrix, quality);
-    }
-}
-
-void OversampleHook(void* state, void* destination, int x, int y, int width, int height, const double* matrix)
-{
-    if (!preview || !preview->reducedQuality || !TryBlit(state, destination, x, y, width, height, matrix, true))
-    {
-        if (preview)
-            ++preview->cpuFallbackTiles;
-        originalOversample(state, destination, x, y, width, height, matrix);
+        if (preview && quality != 1)
+            CountPreviewFailure(preview->session, PreviewFailure::Quality);
+        SampleNativeTile(width, height, [&] { originalLinear(state, destination, x, y, width, height, matrix, quality); });
     }
 }
 }
@@ -938,7 +1130,7 @@ void FreeTransform::Install()
         previewLogPath[0] = L'\0';
 
     const char* features[] = {Begin, End, Drag, DerivedDrag, Move, DerivedMove, CanvasRefresh,
-        Wrapper, QuadCall, Nearest, Bilinear, Oversample, ToolSlot,
+        Wrapper, QuadCall, Nearest, Bilinear, ToolSlot,
         ToolModeInstruction, ToolSessionInstruction, ManipulatorModeInstruction, SelectTile, Alpha, Color, AlphaPitch,
         ColorPitch, AlphaBytes, ColorBytes, TileWidth, TileHeight};
     for (const auto* key : features)
@@ -981,8 +1173,19 @@ void FreeTransform::Install()
         hook(Wrapper, TransformHook, originalTransform) &&
         hook(Nearest, NearestHook, originalNearest) &&
         hook(Bilinear, LinearHook, originalLinear) &&
-        hook(Oversample, OversampleHook, originalOversample) &&
         hook(Begin, BeginHook, originalBegin);
+    if (installed && previewLogPath[0])
+    {
+        const auto axis = AddressTable::GetAddress(AxisRaster);
+        const auto rotated = AddressTable::GetAddress(RotatedRaster);
+        if (axis && rotated)
+        {
+            CSPMOD::Hook(axis, reinterpret_cast<void*>(AxisRasterHook),
+                reinterpret_cast<void**>(&originalAxisRaster), CSPMOD::_HOOKREG_R11);
+            CSPMOD::Hook(rotated, reinterpret_cast<void*>(RotatedRasterHook),
+                reinterpret_cast<void**>(&originalRotatedRaster), CSPMOD::_HOOKREG_R11);
+        }
+    }
 }
 
 bool FreeTransform::Available()

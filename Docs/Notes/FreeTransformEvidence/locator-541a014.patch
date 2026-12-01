@@ -1,0 +1,610 @@
+diff --git a/CSPMOD/FreeTransformLocator.cpp b/CSPMOD/FreeTransformLocator.cpp
+index 040d812..0ee4bec 100644
+--- a/CSPMOD/FreeTransformLocator.cpp
++++ b/CSPMOD/FreeTransformLocator.cpp
+@@ -12,6 +12,525 @@
+ using NativeCode::Code;
+ using NativeCode::FunctionRange;
+ 
++namespace
++{
++uint32_t LocateBatchLayerList(const Code& code, const uint8_t* image, uint32_t update)
++{
++    const auto end = code.Containing(update).end;
++    const auto entries = code.Find("49 8B 9F ?? ?? 00 00 49 3B 9F ?? ?? 00 00 0F 84 ?? ?? ?? ??", update, end);
++    const auto loops = code.Find("48 83 C3 38 49 3B 9F ?? ?? 00 00 48 8B 7C 24 40 0F 85 ?? ?? ?? ??", update, end);
++    if (entries.size() != 1 || loops.size() != 1)
++        return 0;
++
++    const auto entry = entries.front();
++    const auto loop = loops.front();
++    const auto firstLayer = code.Relative(loop + 16, 2, 6);
++    const auto empty = code.Relative(entry + 14, 2, 6);
++    uint32_t firstOffset = 0, endOffset = 0, loopOffset = 0;
++    memcpy(&firstOffset, image + entry + 3, sizeof(firstOffset));
++    memcpy(&endOffset, image + entry + 10, sizeof(endOffset));
++    memcpy(&loopOffset, image + loop + 7, sizeof(loopOffset));
++    if (firstOffset < 0x100 || firstOffset > 0x300 || firstOffset % 8 || endOffset != firstOffset + 8 ||
++        loopOffset != endOffset || firstLayer < entry + 20 || firstLayer >= loop || empty <= loop || empty >= end ||
++        !code.Match(firstLayer, "48 8B 03 48 89 85 A0 00 00 00 48 8B 4B 08 48 89 8D A8 00 00 00"))
++        return 0;
++    return entry;
++}
++
++bool LocateBatchSupport(const Code& code, const uint8_t* image, uint32_t imageSize, uint32_t layerUpdate,
++    uint32_t createView, uint32_t prepareView, Json::Value& table, std::ostream& log)
++{
++    using namespace FreeTransform;
++    const auto layerList = LocateBatchLayerList(code, image, layerUpdate);
++    const auto unique = [&code](std::string_view pattern) {
++        const auto matches = code.Find(pattern);
++        return matches.size() == 1 ? matches.front() : 0u;
++    };
++    // Establish the layer layout before reading the document tree and the basic raster fields.
++    const auto typeReader = unique("49 89 76 58 49 8D 86 60 01 00 00 48 89 44 24 68 48 8D 54 24 68 48 8D 4D D0 E8 "
++        "?? ?? ?? ?? 4C 8B C0 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 48 E8");
++    uint32_t typeToken = 0;
++    constexpr char typeName[] = "LayerType";
++    for (const auto at : code.Find("48 83 EC 28 48 8D 15 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? E8"))
++    {
++        const auto name = code.Relative(at + 4, 3, 7);
++        if (name && imageSize - name >= sizeof(typeName) && memcmp(image + name, typeName, sizeof(typeName)) == 0)
++        {
++            if (typeToken)
++                return false;
++            typeToken = code.Relative(at + 11, 3, 7);
++        }
++    }
++    const auto childCount = unique("48 8B 81 E8 01 00 00 48 2B 81 E0 01 00 00 48 C1 F8 04 C3");
++    const auto childAt = unique("4D 63 C8 49 C1 E1 04 4C 03 89 E0 01 00 00 49 8B 01 48 89 02");
++    const auto layerMipmap = unique("48 8B 81 B8 00 00 00 48 89 02 4C 8B 81 C0 00 00 00 4C 89 42 08 4D 85 C0");
++    const auto offscreenLookup = unique("53 48 83 EC 20 48 8B 41 70 48 8B DA 4D 63 C8 4C 8B 41 68 49 2B C0 48 C1 F8 04 "
++        "49 3B C1 76 ?? 4D 03 C9 4B 8B 0C C8 E8");
++    const auto offscreenLookupPosition = offscreenLookup ? offscreenLookup - 1 : 0;
++    const auto offscreenFromEntry = offscreenLookup ? code.Call(offscreenLookup + 38) : 0;
++    const auto destroyView = code.Containing(createView).end;
++    const auto width = code.Call(prepareView + 0x95);
++    const auto height = code.Call(prepareView + 0xa0);
++    if (!layerList || !typeReader || !typeToken || code.Relative(typeReader + 33, 3, 7) != typeToken ||
++        !childCount || !childAt || !unique("8B 81 70 01 00 00 83 E0 01 C3") ||
++        !unique("8B 81 78 01 00 00 83 E0 01 C3") || !unique("8B 81 BC 01 00 00 83 E0 01 C3") ||
++        !unique("8B 81 A4 01 00 00 C3") || !layerMipmap || !offscreenFromEntry ||
++        !code.Match(offscreenLookupPosition, "40 53") || code.Containing(offscreenLookupPosition).begin != offscreenLookupPosition ||
++        !code.Match(offscreenFromEntry, "48 8B 41 68 48 89 02 4C 8B 41 70 4C 89 42 08 4D 85 C0") ||
++        code.Containing(destroyView).begin != destroyView ||
++        !code.Match(destroyView, "40 53 48 83 EC 20 48 8B D9 48 8D 05 ?? ?? ?? ?? 48 89 01 E8") ||
++        code.Relative(createView + 10, 3, 7) != code.Relative(destroyView + 9, 3, 7) ||
++        !code.Match(width, "8B 41 60 C3") || !code.Match(height, "8B 41 64 C3"))
++        return false;
++
++    const std::pair<const char*, uint32_t> entries[] = {
++        {BatchLayerList, layerList}, {BatchLayerMipmap, layerMipmap}, {BatchMipmapOffscreen, offscreenLookupPosition},
++        {BatchViewCreate, createView}, {BatchViewDestroy, destroyView}, {BatchViewPrepare, prepareView},
++        {BatchImageWidth, width}, {BatchImageHeight, height}
++    };
++    for (const auto& [name, address] : entries)
++    {
++        table[name] = address;
++        log << "Located " << name << '\n';
++    }
++    return true;
++}
++
++bool LocateCompositeTest(const Code& code, uint32_t createView, uint32_t prepareView, uint32_t release,
++    Json::Value& table, std::ostream& log)
++{
++    using namespace FreeTransform;
++    if (!table.isMember(BatchLayerList))
++        return false;
++    constexpr std::string_view callSetup = "F2 0F 11 74 24 30 48 8B 45 ?? 48 89 44 24 28 48 89 54 24 20 "
++        "44 8B ?? 4C 8D 85 ?? ?? 00 00 48 8D 95 ?? ?? 00 00";
++    const auto calls = code.Find(callSetup);
++    if (calls.size() != 1)
++        return false;
++    const auto at = calls.front();
++    const auto parent = code.Containing(at);
++    const auto renderer = at + 37;
++    uint32_t call = 0;
++    if (code.Match(renderer, "48 8B 4D ?? E8"))
++        call = renderer + 4;
++    else if (code.Match(renderer, "49 8B CA E8") || code.Match(renderer, "49 8B CD E8"))
++        call = renderer + 3;
++    const auto node = code.Call(call);
++    if (!parent.begin || !node || !code.Match(call + 5, "90 C6 85") || code.Containing(node).begin != node ||
++        !code.Match(node, "48 8B C4 55 53 56 57 41 54 41 55 41 56 41 57 48 8D A8"))
++        return false;
++
++    // The parent sets up the same writable offscreen-accessor class used by the sampler.
++    unsigned targetViews = 0;
++    for (const auto prepare : code.Find("BA 01 00 00 00 48 8D 8D ?? ?? 00 00 E8", parent.begin, at))
++    {
++        if (code.Call(prepare + 12) == prepareView)
++            ++targetViews;
++    }
++    const auto viewTable = code.Relative(createView + 10, 3, 7);
++    if (targetViews != 1 || !viewTable ||
++        !code.Match(release, "48 89 5C 24 18 55 56 57 41 56 41 57 48 8D AC 24 20 FF FF FF 48 81 EC E0 01 00 00") ||
++        !code.Match(release + 0x34, "4C 8B F2 48 8B F1 45 33 FF 44 39 7A 38"))
++        return false;
++
++    const std::pair<const char*, uint32_t> entries[] = {
++        {CompositeTestCall, call}, {CompositeTestNode, node},
++        {CompositeTestView, viewTable}, {CompositeTestRelease, release}
++    };
++    for (const auto& [name, address] : entries)
++    {
++        table[name] = address;
++        log << "Located " << name << '\n';
++    }
++    return true;
++}
++
++void LocateBatchRoot(const Code& code, Json::Value& table, std::ostream& log)
++{
++    using namespace FreeTransform;
++    if (!table.isMember(BatchToolRoster))
++        return;
++    const auto roster = code.Containing(table[BatchToolRoster].asUInt());
++    if (code.Find("8B 44 24 60 89 42 10 8B 44 24 64 89 42 14 8B 44 24 68 89 42 18",
++        roster.begin, roster.end).size() != 1)
++        return;
++    const auto calls = code.Find("F2 0F 11 7C 24 30 48 8B 45 90 48 89 44 24 28 48 89 7C 24 20 "
++        "4C 8B CF 4C 8D 85 90 01 00 00 48 8D 95 B8 00 00 00 49 8B CD E8");
++    const auto node = table[CompositeTestNode].asUInt();
++    const auto masks = code.Find("F6 81 70 01 00 00 02 74 12 F7 81 68 01 00 00 00 00 02 00 75 06");
++    const auto clones = code.Find("48 8D 95 ?? ?? 00 00 48 8D 8D ?? ?? 00 00 E8 ?? ?? ?? ?? "
++        "48 8B 10 48 8B 48 08 45 33 C0 4C 89 40 08 4C 89 00", node, code.Containing(node).end);
++    if (calls.size() != 1 || clones.size() != 1 || masks.size() != 1)
++        return;
++    const auto call = calls.front() + 40;
++    const auto group = code.Call(call);
++    const auto clone = code.Call(clones.front() + 14);
++    const bool completesTile = code.Match(call + 5, "4C 8B 7C 24 70 45 8B 47 04 41 8B 17 48 8B CF E8") ||
++        code.Match(call + 5, "4C 8B 64 24 70 45 8B 44 24 04 41 8B 14 24 48 8B CF E8");
++    if (!group || group != code.Containing(table[CompositeTestCall].asUInt()).begin ||
++        !completesTile ||
++        !code.Match(group, "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ?? ?? FF FF 48 81 EC") ||
++        !clone || clone != code.Containing(clone).begin ||
++        !code.Match(clone, "48 89 54 24 10 48 89 4C 24 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8B EC") ||
++        code.Find("49 89 45 50 4C 8B 7D C8 49 8B 4D 58", clone, code.Containing(clone).end).size() != 1)
++        return;
++
++    const std::pair<const char*, uint32_t> entries[] = {
++        {BatchRootCall, call}, {BatchRootGroup, group}, {BatchCloneOffscreen, clone}
++    };
++    for (const auto& [name, address] : entries)
++    {
++        table[name] = address;
++        log << "Located " << name << '\n';
++    }
++}
++
++void LocateBatchIsolatedGroups(const Code& code, Json::Value& table, std::ostream& log)
++{
++    using namespace FreeTransform;
++    const auto group = table[BatchRootGroup].asUInt();
++    const auto node = code.Containing(table[CompositeTestNode].asUInt());
++    if (!group || !node.begin)
++        return;
++
++    // The equal-mip path writes to the folder's persistent offscreen cache.
++    // It forwards the parent backing pointer even though an isolated group clears its tile.
++    constexpr std::string_view cacheArguments =
++        "C7 44 24 38 00 00 00 00 F2 44 0F 11 44 24 30 48 8B 45 D0 48 89 44 24 28 "
++        "48 8B 45 ?? 48 89 44 24 20 4C 8B 4D ?? 4C 8D 85 ?? ?? 00 00 48 8D 95 ?? 01 00 00 49 8B ?? E8";
++    const auto cacheCalls = code.Find(cacheArguments, node.begin, node.end);
++    if (cacheCalls.size() == 1)
++    {
++        const auto call = cacheCalls.front() + 54;
++        if (code.Call(call) == group &&
++            code.Match(call + 5, "90 48 8D 8D ?? 03 00 00 E8 ?? ?? ?? ?? 48 8B 55 E0 48 8D 8D ?? 03 00 00 E8"))
++        {
++            table[BatchIsolatedCacheCall] = call;
++            log << "Located " << BatchIsolatedCacheCall << '\n';
++        }
++    }
++
++    const auto cached = code.Find("33 C9 89 4C 24 38 F2 0F 11 74 24 30 48 8B 45 D0 48 89 44 24 28 "
++        "48 89 4C 24 20 4C 8B CB 4C 8D 85 ?? ?? 00 00 48 8D 95 ?? 01 00 00 49 8B ?? E8", node.begin, node.end);
++    const auto temp = code.Find("33 C9 89 4C 24 38 F2 0F 11 74 24 30 48 8B 45 D0 48 89 44 24 28 "
++        "48 89 4C 24 20 4C 8B 4D ?? 4C 8D 85 ?? ?? 00 00 48 8D 95 ?? 01 00 00 49 8B ?? E8", node.begin, node.end);
++    if (cached.size() != 1 || temp.size() != 1)
++        return;
++    const auto first = cached.front() + 46;
++    const auto second = temp.front() + 47;
++    if (code.Call(first) != group || code.Call(second) != group ||
++        !code.Match(first + 5, "45 85 E4 0F 85") ||
++        !code.Match(second + 5, "48 8D 95 ?? 04 00 00 48 8D 8D ?? 04 00 00 E8"))
++        return;
++    table[BatchIsolatedGroupCall] = first;
++    table[BatchIsolatedTempCall] = second;
++    log << "Located " << BatchIsolatedGroupCall << '\n' << "Located " << BatchIsolatedTempCall << '\n';
++}
++
++// Both source-change handlers select render or mask storage by source identity.
++// The layer handler forwards includeBase, while the child handler always passes 1.
++void LocateLayerMipCalls(const Code& code, uint32_t mip, Json::Value& table, std::ostream& log)
++{
++    using namespace FreeTransform;
++    const auto candidates = code.Find("48 8B 8E B8 00 00 00 E8 ?? ?? ?? ?? 48 8B 86 88 01 00 00");
++    for (const bool child : {false, true})
++    {
++        const auto args = child ? "41 BE 01 00 00 00 45 8B C6" : "44 8B 85 10 01 00 00";
++        const uint32_t argsSize = child ? 9 : 7;
++        uint32_t render = 0, mask = 0;
++        for (const auto field : candidates)
++        {
++            const auto parent = code.Containing(field);
++            if (!parent.begin || field < parent.begin + argsSize + 13 ||
++                !code.Match(field - argsSize - 13, "48 3B 8E 88 00 00 00 0F 85") ||
++                !code.Match(field - argsSize, args) || code.Call(field + 7) != mip)
++                continue;
++            // Follow the 'different render source' branch to the mask comparison.
++            const auto alternate = code.Relative(field - argsSize - 6, 2, 6);
++            if (alternate <= field || alternate >= parent.end ||
++                !code.Match(alternate, "48 8B 86 98 00 00 00 48 85 C0 0F 84 ?? ?? ?? ?? 48 3B C8 0F 85") ||
++                !code.Match(alternate + 25, args))
++                continue;
++            const auto maskField = alternate + 25 + argsSize;
++            if (!code.Match(maskField, "48 8B 8E C8 00 00 00 E8") || code.Call(maskField + 7) != mip ||
++                code.Containing(maskField + 11).begin != parent.begin)
++                continue;
++            if (render)
++            {
++                render = 0;
++                break;
++            }
++            render = field + 7;
++            mask = maskField + 7;
++        }
++        if (render)
++        {
++            const auto renderName = child ? BatchChildRenderMipCall : BatchLayerRenderMipCall;
++            const auto maskName = child ? BatchChildMaskMipCall : BatchLayerMaskMipCall;
++            table[renderName] = render;
++            table[maskName] = mask;
++            log << "Located " << renderName << '\n' << "Located " << maskName << '\n';
++        }
++    }
++}
++
++void LocateBatchMipInvalidation(const Code& code, Json::Value& table, std::ostream& log)
++{
++    using namespace FreeTransform;
++    if (!table.isMember(BatchLayerMipmap))
++        return;
++    const auto counts = code.Find("4C 8B E9 48 8B 49 68 4D 8B 65 70 4C 2B E1 49 C1 FC 04 45 85 E4 0F 84 ?? ?? ?? ?? 0F 10 32");
++    if (counts.size() != 1)
++        return;
++    const auto mip = code.Containing(counts.front());
++    if (!mip.begin || mip.begin + 25 != counts.front() ||
++        !code.Match(mip.begin, "48 89 5C 24 10 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 70") ||
++        code.Find("D1 FB 89 9C 24 ?? 00 00 00 40 F6 C7 01 74 ?? FF C7 D1 FF 40 F6 C6 01 74 ?? FF C6 D1 FE",
++            mip.begin, mip.end).size() != 1)
++        return;
++
++    uint32_t direct = 0;
++    for (auto args : code.Find("41 B8 01 00 00 00 48 8D 55 ?? 48 8B 89 B8 00 00 00 E8"))
++    {
++        const auto call = args + 17;
++        if (code.Call(call) != mip.begin || !code.Match(call + 5, "49 8B 9D 08 01 00 00"))
++            continue;
++        if (direct)
++            return;
++        direct = call;
++    }
++    const auto parent = code.Containing(direct);
++    if (!parent.begin || code.Find("49 3B 9D 10 01 00 00", direct + 5, parent.end).empty())
++        return;
++    uint32_t related = 0;
++    for (auto args : code.Find("48 85 C9 74 ?? 41 B8 01 00 00 00 48 8D 55 ?? E8", direct + 5, parent.end))
++    {
++        const auto call = args + 15;
++        if (code.Call(call) != mip.begin || !code.Match(call + 5, "90 48 85 FF 74 ?? 41"))
++            continue;
++        if (related)
++            return;
++        related = call;
++    }
++    if (!related)
++        return;
++    table[BatchMipInvalidate] = mip.begin;
++    table[BatchFolderMipInvalidateCall] = direct;
++    table[BatchRelatedMipInvalidateCall] = related;
++    log << "Located " << BatchMipInvalidate << '\n' << "Located " << BatchFolderMipInvalidateCall << '\n'
++        << "Located " << BatchRelatedMipInvalidateCall << '\n';
++    LocateLayerMipCalls(code, mip.begin, table, log);
++}
++
++void LocateBatchRosterDirty(const Code& code, const uint8_t* image, Json::Value& table, std::ostream& log)
++{
++    using namespace FreeTransform;
++    if (!table.isMember(BatchRootCall) || !table.isMember(BatchGeometryGetter))
++        return;
++    const auto geometry = code.Containing(table[BatchGeometryGetter].asUInt());
++    const auto owners = code.Find("48 8B 82 ?? ?? 00 00 48 89 44 24 20 48 83 7C 24 20 00", geometry.begin, geometry.end);
++    const auto controls = code.Find("48 8B 99 ?? ?? 00 00 48 89 5C 24 28 48 85 DB", geometry.begin, geometry.end);
++    const auto lengths = code.Find("49 8B 4C 24 10 48 B8 67 66 66 66 66 66 66 66 49 2B 4C 24 08 48 F7 E9 48 C1 FA 05");
++    if (owners.size() != 1 || controls.size() != 1 || lengths.size() != 1)
++        return;
++    uint32_t owner = 0, control = 0;
++    memcpy(&owner, image + owners.front() + 3, sizeof(owner));
++    memcpy(&control, image + controls.front() + 3, sizeof(control));
++    const auto dirty = code.Containing(lengths.front());
++    const auto loop = code.Containing(dirty.end);
++    if (owner < 0x100 || owner >= 0x300 || owner % 8 || control != owner + 8 ||
++        !code.Match(dirty.begin, "40 55 56 57 41 54 41 55 41 57 48 8D AC 24 28 FF FF FF 48 81 EC D8 01 00 00") ||
++        !code.Match(dirty.begin + 0x32, "41 0F 10 30 33 F6 49 8B F8 49 89 30 44 8B EA 49 89 70 08") ||
++        loop.begin != dirty.end || !code.Match(loop.begin, "48 89 9C 24 28 02 00 00 4C 89 B4 24 D0 01 00 00") ||
++        code.Find("FF C6 49 83 C6 50 49 83 EF 01 0F 85", loop.begin, loop.end).size() != 1)
++        return;
++    uint32_t call = 0;
++    for (const auto args : code.Find("4C 8B 44 24 40 41 8B D5 48 8B CE E8 ?? ?? ?? ?? 4C 8B 6C 24 48"))
++    {
++        if (code.Call(args + 11) != dirty.begin)
++            continue;
++        if (call || !code.Match(args - 14, "49 83 C7 50 49 83 EC 01 0F 85"))
++            return;
++        call = args + 11;
++    }
++    if (!call)
++        return;
++    table[BatchGeometryOwner] = owners.front();
++    table[BatchRosterDirty] = dirty.begin;
++    table[BatchRosterDirtyCall] = call;
++    log << "Located " << BatchGeometryOwner << '\n' << "Located " << BatchRosterDirty << '\n'
++        << "Located " << BatchRosterDirtyCall << '\n';
++}
++
++void LocateBatchMask(const Code& code, Json::Value& table, std::ostream& log)
++{
++    using namespace FreeTransform;
++    if (!table.isMember(BatchMipmapOffscreen))
++        return;
++    const auto offsets = code.Find("8B 81 90 01 00 00 03 81 98 01 00 00 2B 81 88 01 00 00 "
++        "44 8B 81 94 01 00 00 44 03 81 9C 01 00 00 44 2B 81 8C 01 00 00 "
++        "89 44 24 08 44 89 44 24 0C 48 8B 44 24 08 48 89 02 48 8B C2 C3");
++    if (offsets.size() != 1)
++        return;
++    uint32_t getter = 0;
++    for (const auto at : code.Find("48 8D 54 24 50 48 8B 0B E8 ?? ?? ?? ?? 90 BE FF FF FF FF 48 83 7C 24 50 00"))
++    {
++        const auto target = code.Call(at + 8);
++        const auto parent = code.Containing(at);
++        if (!target || !parent.begin || !code.Match(target,
++            "48 8B 81 C8 00 00 00 48 89 02 4C 8B 81 D0 00 00 00 4C 89 42 08 4D 85 C0 74 ?? "
++            "B8 01 00 00 00 F0 41 0F C1 40 08 48 8B C2 C3"))
++            continue;
++        const auto calls = code.Find("48 8D 54 24 30 48 8B 0B E8", at + 14, parent.end);
++        if (std::none_of(calls.begin(), calls.end(), [&](uint32_t call) { return code.Call(call + 8) == offsets.front(); }))
++            continue;
++        if (getter && getter != target)
++            return;
++        getter = target;
++    }
++    if (!getter)
++        return;
++    table[BatchMaskMipmap] = getter;
++    table[BatchMaskOffset] = offsets.front();
++    log << "Located " << BatchMaskMipmap << '\n' << "Located " << BatchMaskOffset << '\n';
++}
++
++void LocateBatchSelectArea(const Code& code, FunctionRange begin, Json::Value& table, std::ostream& log)
++{
++    using namespace FreeTransform;
++    if (!table.isMember(BatchRootGroup))
++        return;
++    const auto toolEntry = code.Find("45 8B CE 4C 8D 45 D0 48 8D 55 E0 48 8D 4D F0 E8 ?? ?? ?? ?? 8B D8",
++        begin.begin, begin.end);
++    if (toolEntry.size() != 1)
++        return;
++    const auto wrapper = code.Containing(code.Call(toolEntry.front() + 15));
++    if (!wrapper.begin)
++        return;
++    const auto setupCall = code.Find("4C 8D 45 B0 48 8D 55 C0 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 89 44 24 60",
++        wrapper.begin, wrapper.end);
++    if (setupCall.size() != 1)
++        return;
++    const auto setup = code.Containing(code.Call(setupCall.front() + 15));
++    if (!setup.begin)
++        return;
++    const auto areas = code.Find("48 8D 54 24 60 49 8B 0C 24 E8 ?? ?? ?? ?? 90 48 8D 55 ?? 49 8B 0C 24 "
++        "E8 ?? ?? ?? ?? 90 48 83 7C 24 60 00", setup.begin, setup.end);
++    const auto predicateCalls = code.Find("48 8B 4D ?? E8 ?? ?? ?? ?? 8B F8 49 8B 0C 24 E8", setup.begin, setup.end);
++    if (areas.size() != 1 || predicateCalls.size() != 1)
++        return;
++    const auto call = areas.front() + 23;
++    const auto getter = code.Call(call);
++    const auto bounds = predicateCalls.front();
++    const bool sameArea = (code.Match(areas.front() + 18, "D0") && code.Match(bounds + 3, "D0")) ||
++        (code.Match(areas.front() + 18, "B0") && code.Match(bounds + 3, "B0"));
++    if (!getter || !sameArea || code.Containing(getter).begin != getter ||
++        !code.Match(getter, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 30 48 8B DA") ||
++        code.Find("48 8B D3 E8 ?? ?? ?? ?? EB 09 33 C0 48 89 03 48 89 43 08", getter,
++            code.Containing(getter).end).size() != 1 ||
++        !code.Match(code.Call(bounds + 4), "33 C0 39 41 28 0F 95 C0 C3"))
++        return;
++
++    table[BatchSelectAreaCall] = call;
++    table[BatchSelectAreaGetter] = getter;
++    log << "Located " << BatchSelectAreaCall << '\n' << "Located " << BatchSelectAreaGetter << '\n';
++}
++
++void LocateBatchComposite(const Code& code, const uint8_t* image, uint32_t layerUpdate,
++    Json::Value& table, std::ostream& log)
++{
++    using namespace FreeTransform;
++    const auto geometry = code.Find("49 8B 8F ?? ?? 00 00 48 85 C9 0F 84 ?? ?? ?? ?? E8 ?? ?? ?? ?? "
++        "44 0F 28 C8 4C 8D 44 24 68 48 8D 54 24 60 49 8B 8F ?? ?? 00 00 E8",
++        layerUpdate, code.Containing(layerUpdate).end);
++    if (geometry.size() != 1)
++        return;
++    const auto at = geometry.front();
++    const auto displacement = [image](uint32_t address) {
++        uint32_t value = 0;
++        memcpy(&value, image + address, sizeof(value));
++        return value;
++    };
++    const auto scale = code.Call(at + 42);
++    const auto anchor = code.Call(at + 64);
++    if (displacement(at + 3) != displacement(at + 38) ||
++        displacement(at + 3) != displacement(table[BatchLayerList].asUInt() + 3) + 0x18 ||
++        !code.Match(scale, "48 8B 41 40 48 89 02 48 8B 41 48 49 89 00 C3") || !anchor ||
++        code.Find("48 63 53 1C 44 8D 52 FF 44 8B 4B 20 45 8D 41 FF", anchor,
++            code.Containing(anchor).end).size() != 1 ||
++        code.Find("48 8D 0C 40 48 8B 43 28 0F 10 04 C8", anchor, code.Containing(anchor).end).empty())
++        return;
++
++    const auto call = table[CompositeTestCall].asUInt();
++    const auto parent = code.Containing(call);
++    const auto regions = code.Find("4C 8D 85 ?? ?? 00 00 48 8D 95 ?? ?? 00 00", call - 18, call);
++    const auto destructor = table[BatchViewDestroy].asUInt();
++    const auto close = code.Call(destructor + 19);
++    // Hook the cleanup routine before it unmaps the view. The destructor itself
++    // has a RIP-relative instruction inside the bytes copied by the trampoline.
++    if (regions.size() != 1 || !code.Match(destructor + 16, "48 89 01 E8") ||
++        !close || code.Containing(close).begin != close ||
++        !code.Match(close, "48 89 5C 24 08 57 48 83 EC 30 48 8B 51 08 33 DB 48 8B F9 48 85 D2 74 ?? 39 59 14"))
++        return;
++    for (const auto prepare : code.Find("BA 01 00 00 00 48 8D 8D ?? ?? 00 00 E8", parent.begin, call))
++    {
++        if (code.Call(prepare + 12) != table[BatchViewPrepare].asUInt())
++            continue;
++        const auto view = displacement(prepare + 8);
++        for (const auto destroy : code.Find("48 8D 8D ?? ?? 00 00 E8", call, parent.end))
++        {
++            if (code.Call(destroy + 7) == destructor && displacement(destroy + 3) == view)
++            {
++                table[BatchGeometry] = at;
++                table[BatchCompositeView] = prepare;
++                table[BatchCompositeRegion] = regions.front();
++                table[BatchViewClose] = close;
++                log << "Located " << BatchGeometry << '\n' << "Located " << BatchCompositeView << '\n'
++                    << "Located " << BatchCompositeRegion << '\n' << "Located " << BatchViewClose << '\n';
++                return;
++            }
++        }
++    }
++}
++
++void LocateBatchScene(const Code& code, const uint8_t* image, FunctionRange move,
++    Json::Value& table, std::ostream& log)
++{
++    using namespace FreeTransform;
++    if (!table.isMember(BatchGeometry))
++        return;
++    const auto rosters = code.Find("48 8D 4F ?? 48 8B 51 08 48 3B 51 10 74 ?? "
++        "48 8B 44 24 50 48 89 02 48 8B 44 24 58 48 89 42 08");
++    const auto slots = code.Find("48 8B 07 48 8D 54 24 50 48 8B CF FF 90 ?? ?? 00 00 90 "
++        "48 8B 4C 24 50 48 85 C9", move.begin, move.end);
++    const auto getters = code.Find("48 8B 82 ?? ?? 00 00 48 85 C0 74 ?? 48 89 06 "
++        "48 8B 8A ?? ?? 00 00 48 89 4E 08");
++    if (rosters.size() != 1 || slots.size() != 1 || getters.size() != 1)
++        return;
++    const auto roster = rosters.front();
++    const auto append = code.Containing(roster);
++    const auto getter = getters.front();
++    const auto geometry = table[BatchGeometry].asUInt();
++    uint32_t field = 0, control = 0, expected = 0, slot = 0;
++    memcpy(&field, image + getter + 3, sizeof(field));
++    memcpy(&control, image + getter + 18, sizeof(control));
++    memcpy(&expected, image + geometry + 3, sizeof(expected));
++    memcpy(&slot, image + slots.front() + 13, sizeof(slot));
++    if (field != expected || control != field + sizeof(void*) ||
++        slot < 0x100 || slot >= 0x300 || slot % sizeof(void*) ||
++        image[roster + 3] < 0x50 || image[roster + 3] > 0x78 ||
++        code.Find("48 83 41 08 50 EB ??", roster, append.end).size() != 1 ||
++        code.Find("48 83 C7 50 48 3B FD 75 ?? 48 8B 06 48 8B 5C 24 30 48 89 46 08").size() != 1 ||
++        !code.Containing(getter).begin)
++        return;
++    table[BatchToolRoster] = roster;
++    table[BatchGeometryGetter] = code.Containing(getter).begin;
++    table[BatchGeometrySlot] = slots.front() + 11;
++    log << "Located " << BatchToolRoster << '\n' << "Located " << BatchGeometryGetter << '\n'
++        << "Located " << BatchGeometrySlot << '\n';
++}
++}
++
+ bool FreeTransform::Locate(const uint8_t* image, uint32_t imageSize, uint32_t textRva, uint32_t textSize,
+     uint32_t unwindRva, uint32_t unwindSize, Json::Value& table, std::ostream& log)
+ {
+@@ -377,6 +896,28 @@ bool FreeTransform::Locate(const uint8_t* image, uint32_t imageSize, uint32_t te
+         table[name] = address;
+         log << "Located " << name << '\n';
+     }
++    if (!LocateBatchSupport(code, image, imageSize, layerDrag, viewConstructor, prepareView, table, log))
++        log << "FreeTransform: batch preview preparation unavailable.\n";
++    if (table.isMember(BatchLayerList) &&
++        code.Match(layerDrag, "48 8B C4 48 89 58 18 55 56 57 41 54 41 55 41 56 41 57 48 8D A8 28 FE FF FF"))
++    {
++        table[BatchLayerUpdate] = layerDrag;
++        log << "Located " << BatchLayerUpdate << '\n';
++    }
++    if (!LocateCompositeTest(code, viewConstructor, prepareView, release.begin, table, log))
++        log << "FreeTransform: composite replacement test unavailable.\n";
++    else
++    {
++        LocateBatchComposite(code, image, layerDrag, table, log);
++        LocateBatchScene(code, image, move, table, log);
++        LocateBatchRoot(code, table, log);
++        LocateBatchSelectArea(code, code.Containing(begin), table, log);
++        LocateBatchMipInvalidation(code, table, log);
++        LocateBatchRosterDirty(code, image, table, log);
++        LocateBatchMask(code, table, log);
++        if (table.isMember(BatchRootGroup))
++            LocateBatchIsolatedGroups(code, table, log);
++    }
+     log << "FreeTransform: verified " << (olderDispatch ? "earlier" : "later") << " manipulator and sampler layout.\n";
+     return true;
+ }
+diff --git a/CSPMOD/FreeTransformLocator.h b/CSPMOD/FreeTransformLocator.h
+index 3f08a40..4faa3b2 100644
+--- a/CSPMOD/FreeTransformLocator.h
++++ b/CSPMOD/FreeTransformLocator.h
+@@ -32,6 +32,46 @@ inline constexpr const char* AlphaBytes = "FreeTransform_AlphaBytes";
+ inline constexpr const char* ColorBytes = "FreeTransform_ColorBytes";
+ inline constexpr const char* TileWidth = "FreeTransform_TileWidth";
+ inline constexpr const char* TileHeight = "FreeTransform_TileHeight";
++inline constexpr const char* BatchLayerList = "FreeTransform_BatchLayerList";
++inline constexpr const char* BatchLayerUpdate = "FreeTransform_BatchLayerUpdate";
++inline constexpr const char* BatchLayerMipmap = "FreeTransform_BatchLayerMipmap";
++inline constexpr const char* BatchMipmapOffscreen = "FreeTransform_BatchMipmapOffscreen";
++inline constexpr const char* BatchViewCreate = "FreeTransform_BatchViewCreate";
++inline constexpr const char* BatchViewDestroy = "FreeTransform_BatchViewDestroy";
++inline constexpr const char* BatchViewPrepare = "FreeTransform_BatchViewPrepare";
++inline constexpr const char* BatchImageWidth = "FreeTransform_BatchImageWidth";
++inline constexpr const char* BatchImageHeight = "FreeTransform_BatchImageHeight";
++inline constexpr const char* CompositeTestCall = "FreeTransform_CompositeTestCall";
++inline constexpr const char* CompositeTestNode = "FreeTransform_CompositeTestNode";
++inline constexpr const char* CompositeTestView = "FreeTransform_CompositeTestView";
++inline constexpr const char* CompositeTestRelease = "FreeTransform_CompositeTestRelease";
++inline constexpr const char* BatchGeometry = "FreeTransform_BatchGeometry";
++inline constexpr const char* BatchCompositeView = "FreeTransform_BatchCompositeView";
++inline constexpr const char* BatchCompositeRegion = "FreeTransform_BatchCompositeRegion";
++inline constexpr const char* BatchViewClose = "FreeTransform_BatchViewClose";
++inline constexpr const char* BatchToolRoster = "FreeTransform_BatchToolRoster";
++inline constexpr const char* BatchGeometryGetter = "FreeTransform_BatchGeometryGetter";
++inline constexpr const char* BatchGeometrySlot = "FreeTransform_BatchGeometrySlot";
++inline constexpr const char* BatchRootCall = "FreeTransform_BatchRootCall";
++inline constexpr const char* BatchRootGroup = "FreeTransform_BatchRootGroup";
++inline constexpr const char* BatchCloneOffscreen = "FreeTransform_BatchCloneOffscreen";
++inline constexpr const char* BatchSelectAreaCall = "FreeTransform_BatchSelectAreaCall";
++inline constexpr const char* BatchSelectAreaGetter = "FreeTransform_BatchSelectAreaGetter";
++inline constexpr const char* BatchIsolatedGroupCall = "FreeTransform_BatchIsolatedGroupCall";
++inline constexpr const char* BatchIsolatedTempCall = "FreeTransform_BatchIsolatedTempCall";
++inline constexpr const char* BatchIsolatedCacheCall = "FreeTransform_BatchIsolatedCacheCall";
++inline constexpr const char* BatchMipInvalidate = "FreeTransform_BatchMipInvalidate";
++inline constexpr const char* BatchFolderMipInvalidateCall = "FreeTransform_BatchFolderMipInvalidateCall";
++inline constexpr const char* BatchRelatedMipInvalidateCall = "FreeTransform_BatchRelatedMipInvalidateCall";
++inline constexpr const char* BatchLayerRenderMipCall = "FreeTransform_BatchLayerRenderMipCall";
++inline constexpr const char* BatchLayerMaskMipCall = "FreeTransform_BatchLayerMaskMipCall";
++inline constexpr const char* BatchChildRenderMipCall = "FreeTransform_BatchChildRenderMipCall";
++inline constexpr const char* BatchChildMaskMipCall = "FreeTransform_BatchChildMaskMipCall";
++inline constexpr const char* BatchGeometryOwner = "FreeTransform_BatchGeometryOwner";
++inline constexpr const char* BatchRosterDirty = "FreeTransform_BatchRosterDirty";
++inline constexpr const char* BatchRosterDirtyCall = "FreeTransform_BatchRosterDirtyCall";
++inline constexpr const char* BatchMaskMipmap = "FreeTransform_BatchMaskMipmap";
++inline constexpr const char* BatchMaskOffset = "FreeTransform_BatchMaskOffset";
+ 
+ bool Locate(const uint8_t* image, uint32_t imageSize, uint32_t textRva, uint32_t textSize,
+     uint32_t unwindRva, uint32_t unwindSize, Json::Value& table, std::ostream& log);

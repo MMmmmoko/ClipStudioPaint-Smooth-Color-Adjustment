@@ -6,6 +6,7 @@
 #include"CustomAdjustmentLayer.h"
 #include"FreeTransform.h"
 #include"LevelsPreview.h"
+#include "SimplifyLayerPalette.h"
 
 #include"TA_HSV.h"
 #include"TA_ColorBalance.h"
@@ -77,6 +78,7 @@ void CSPMOD::OnAttachCSP( uintptr_t moduleHandle)
 	TimeLapseExport_hook::Init();
 	LayerObject::Init();
 	FreeTransform::Install();
+	SimplifyLayerPalette::Install();
 
 
 	//加载设置项

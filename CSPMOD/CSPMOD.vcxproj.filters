@@ -86,6 +86,12 @@
     <ClInclude Include="TimeLapseExport.h">
       <Filter>FunctionExpansion</Filter>
     </ClInclude>
+    <ClInclude Include="SimplifyLayerPalette.h">
+      <Filter>FunctionExpansion</Filter>
+    </ClInclude>
+    <ClInclude Include="LayerPaletteRefresh.h">
+      <Filter>FunctionExpansion</Filter>
+    </ClInclude>
     <ClInclude Include="DUI\CatDui.h">
       <Filter>Dui</Filter>
     </ClInclude>
@@ -156,6 +162,9 @@
     <ClInclude Include="..\Common\AddressGenerator\AddressGenerator.h">
       <Filter>AddressGenerator</Filter>
     </ClInclude>
+    <ClInclude Include="..\Common\AddressGenerator\TimeLapseExportSignatures.h">
+      <Filter>AddressGenerator</Filter>
+    </ClInclude>
     <ClInclude Include="$(CSPMODPrivateRoot)\PaintColor.h" />
     <ClInclude Include="$(CSPMODPrivateRoot)\PrivateFeatures.h" />
     <ClInclude Include="$(CSPMODPrivateRoot)\DUI\Dialog\ColWheelWnd.h" />
@@ -215,6 +224,12 @@
       <Filter>ToneAdjustment</Filter>
     </ClCompile>
     <ClCompile Include="TimeLapseExport.cpp">
+      <Filter>FunctionExpansion</Filter>
+    </ClCompile>
+    <ClCompile Include="SimplifyLayerPalette.cpp">
+      <Filter>FunctionExpansion</Filter>
+    </ClCompile>
+    <ClCompile Include="LayerPaletteRefresh.cpp">
       <Filter>FunctionExpansion</Filter>
     </ClCompile>
     <ClCompile Include="DUI\CatDuiThread.cpp">

@@ -377,6 +377,49 @@ bool FreeTransform::Locate(const uint8_t* image, uint32_t imageSize, uint32_t te
         table[name] = address;
         log << "Located " << name << '\n';
     }
+
+    // Optional timing hooks. Both affine helpers must belong to the dispatcher
+    // that calls the verified quadrilateral path.
+    const auto quadHelper = code.Containing(quadCall).begin;
+    FunctionRange rasterDispatch{};
+    for (const auto site : code.Find("4C 8B 4C 24 70 4C 8D 45 10 48 8D 55 20 ?? 8B CE E8"))
+    {
+        if (!quadHelper || code.Call(site + 16) != quadHelper)
+            continue;
+        if (rasterDispatch.begin)
+        {
+            rasterDispatch = {};
+            break;
+        }
+        rasterDispatch = code.Containing(site);
+    }
+    if (rasterDispatch.begin)
+    {
+        uint32_t axisRaster = 0, rotatedRaster = 0;
+        bool ambiguous = false;
+        for (const auto site : code.Find("E8", rasterDispatch.begin, rasterDispatch.end))
+        {
+            const auto target = code.Call(site);
+            if (!target || code.Containing(target).begin != target)
+                continue;
+            if (code.Match(target, "48 8B C4 55 53 56 57 41 54 41 55 41 56 41 57 48 8D A8 78 FE FF FF 48 81 EC 48 02 00 00 0F 29 70 A8"))
+            {
+                ambiguous |= axisRaster && axisRaster != target;
+                axisRaster = target;
+            }
+            if (code.Match(target, "48 8B C4 55 53 56 57 41 54 41 55 41 56 48 8D A8 F8 FD FF FF 48 81 EC D0 02 00 00 0F 29 70 B8"))
+            {
+                ambiguous |= rotatedRaster && rotatedRaster != target;
+                rotatedRaster = target;
+            }
+        }
+        if (!ambiguous && axisRaster && rotatedRaster)
+        {
+            table[AxisRaster] = axisRaster;
+            table[RotatedRaster] = rotatedRaster;
+            log << "FreeTransform: verified both affine raster timing entries.\n";
+        }
+    }
     log << "FreeTransform: verified " << (olderDispatch ? "earlier" : "later") << " manipulator and sampler layout.\n";
     return true;
 }

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<Window size="560,554"
+<Window size="560,591"
         caption="0,0,0,18" use_system_caption="false" snap_layout_menu="true" sys_menu="true" sys_menu_rect="0,0,36,18"
         shadow_type="none" shadow_border_color="#CSPColor_CaptionFocus" shadow_attached="true" shadow_snap="true" layered_window="true"
         alpha="255" icon="public/caption/logo.ico"
@@ -10,18 +10,18 @@
 	
 	
 	<Class name="CF_ItemLable" max_width="320" valign="center" height="36" text_align="left,vcenter" halign="left" normal_text_color="#CSPColor_Content" font="system_14"/>
-	<Class name="CF_SupportedIcon" margin="27,0,27,0" valign="center" halign="center" width="36" height="36"  bkimage="check_green_36x.png" visible="false"/>
-	<Class name="CF_Checkbox_light"  valign="center" halign="center" height="36" width="96"
+	<Class name="CF_SupportedIcon" margin="27,0,27,0" valign="center" halign="center" width="30" height="30"  bkimage="file='check_green.svg' dest='3,3,27,27'" visible="false"/>
+	<Class name="CF_Checkbox_light"  valign="center" halign="center" height="30" width="96"
 		   normal_image="file='CheckBox_24px.png' dest='36,6,60,30' source='0,24,24,48'"
 		   hot_image="file='CheckBox_24px.png' dest='36,6,60,30' source='48,24,72,48'"
 	   selected_normal_image="file='CheckBox_24px.png' dest='36,6,60,30' source='24,24,48,48'"
 		selected_hot_image="file='CheckBox_24px.png' dest='36,6,60,30' source='72,24,96,48'"
 		   />
-	<Class name="CF_Checkbox_dark"  valign="center" halign="center" height="36" width="96"
-		   normal_image="file='CheckBox_24px.png' dest='36,6,60,30' source='0,0,24,24'"
-		   hot_image="file='CheckBox_24px.png' dest='36,6,60,30' source='48,0,72,24'"
-	   selected_normal_image="file='CheckBox_24px.png' dest='36,6,60,30' source='24,0,48,24'"
-		selected_hot_image="file='CheckBox_24px.png' dest='36,6,60,30' source='72,0,96,24'"
+	<Class name="CF_Checkbox_dark"  valign="center" halign="center" height="30" width="96"
+		   normal_image="file='CheckBox_24px.png' dest='36,3,60,27' source='0,0,24,24'"
+		   hot_image="file='CheckBox_24px.png' dest='36,3,60,27' source='48,0,72,24'"
+	   selected_normal_image="file='CheckBox_24px.png' dest='36,3,60,27' source='24,0,48,24'"
+		selected_hot_image="file='CheckBox_24px.png' dest='36,3,60,27' source='72,0,96,24'"
 		   />
 
 	<!--<Class name="CF_Checkbox_dark" height="24" margin="0,8,0,8" font="system_14" normal_text_color="textNormalColor" width="400"
@@ -86,6 +86,13 @@
 				<Control />
 				<Control class="CF_SupportedIcon" name="supportedIcon_freetransform"/>
 				<CheckBox class="CF_Checkbox_dark" name="checkBox_freetransform"/>
+			</HBox>
+			<Control class="CF_Separator"/>
+			<HBox height="auto">
+				<Label class="CF_ItemLable" text_id="STRID_CHECKFUNCTIONS_SIMPLIFY_LAYER_PALETTE"/>
+				<Control />
+				<Control class="CF_SupportedIcon" name="supportedIcon_simplifyLayerPalette"/>
+				<CheckBox class="CF_Checkbox_dark" name="checkBox_simplifyLayerPalette"/>
 			</HBox>
 			<Control class="CF_Separator"/>
 			<HBox height="auto">

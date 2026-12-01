@@ -184,6 +184,7 @@
     <ClInclude Include="..\Common\src\json\json_tool.h" />
     <ClInclude Include="..\Common\FilterPlugIn\FilterPluginHost_Export.h" />
     <ClInclude Include="..\Common\AddressGenerator\AddressGenerator.h" />
+    <ClInclude Include="..\Common\AddressGenerator\TimeLapseExportSignatures.h" />
     <ClInclude Include="AddressTable.h" />
     <ClInclude Include="AppSettings.h" />
     <ClInclude Include="CspData.h" />
@@ -213,6 +214,8 @@
     <ClInclude Include="TA_HSV.h" />
     <ClInclude Include="TA_ToneCurve.h" />
     <ClInclude Include="TimeLapseExport.h" />
+    <ClInclude Include="SimplifyLayerPalette.h" />
+    <ClInclude Include="LayerPaletteRefresh.h" />
     <ClInclude Include="UpdateCheck.h" />
   </ItemGroup>
   <ItemGroup>
@@ -269,6 +272,8 @@
     <ClCompile Include="TA_HSV.cpp" />
     <ClCompile Include="TA_ToneCurve.cpp" />
     <ClCompile Include="TimeLapseExport.cpp" />
+    <ClCompile Include="SimplifyLayerPalette.cpp" />
+    <ClCompile Include="LayerPaletteRefresh.cpp" />
     <ClCompile Include="UpdateCheck.cpp" />
   </ItemGroup>
   <ItemGroup>
