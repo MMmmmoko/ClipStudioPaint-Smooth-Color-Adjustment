@@ -38,9 +38,6 @@ void AddressGenerator::PushLayerObjectAddr()
 				success = true;
 				break;
 			}
-		}
-		if (!success)
-			LogError( "LayerObject Base Addr Not Found!");
 
 	}
 
