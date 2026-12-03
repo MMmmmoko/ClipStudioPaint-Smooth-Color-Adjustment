@@ -131,7 +131,8 @@ bool InstallVideoStreamCall()
         AddressTable::GetAddress("TimeLapseExport_WriterReturnAlt")
     };
     if (!address || !writerReturnAddresses[0] ||
-        std::memcmp(address, addStream, sizeof(addStream)) != 0)
+        (std::memcmp(address, addStream, sizeof(addStream)) != 0 &&
+         std::memcmp(address, addStreamReordered, sizeof(addStreamReordered)) != 0))
         return false;
 
     // The native call already reserves Win64 shadow space. Keep its initial stack

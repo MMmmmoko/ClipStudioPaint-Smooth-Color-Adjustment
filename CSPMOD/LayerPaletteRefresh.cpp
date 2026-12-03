@@ -9,6 +9,8 @@ namespace
 #ifdef _WIN64
 constexpr auto drawRowCallPattern =
     "4D 8B C7 49 8B D4 49 8B CD E8 ?? ?? ?? ?? EB 04 8B 7C 24 74";
+constexpr auto drawRowCallWithRestore =
+    "4C 8B C7 49 8B D6 49 8B CD E8 ?? ?? ?? ?? 0F 10 07 0F 11 85 ?? ?? 00 00";
 constexpr auto resetHoverPattern =
     "48 8D 54 24 20 E8 ?? ?? ?? ?? 48 8B D3 48 8B C8 E8 ?? ?? ?? ?? "
     "83 BF 50 03 00 00 FF 74 ?? 48 8B CF C7 87 50 03 00 00 FF FF FF FF E8";
@@ -115,9 +117,14 @@ struct RefreshLocation
 RefreshLocation LocateRefresh(const uint8_t* image, uintptr_t runtimeBase, uint32_t dataRva,
     uint32_t dataSize, const NativeCode::Code& code, uint32_t rowDraw)
 {
-    const auto drawCalls = code.Find(drawRowCallPattern);
+    auto drawCalls = code.Find(drawRowCallPattern);
+    const auto callsWithRestore = code.Find(drawRowCallWithRestore);
+    drawCalls.insert(drawCalls.end(), callsWithRestore.begin(), callsWithRestore.end());
+    drawCalls.erase(std::remove_if(drawCalls.begin(), drawCalls.end(), [&](auto call) {
+        return code.Call(call + 9) != rowDraw;
+    }), drawCalls.end());
     const auto hoverResets = code.Find(resetHoverPattern);
-    if (drawCalls.size() != 1 || hoverResets.size() != 1 || code.Call(drawCalls.front() + 9) != rowDraw)
+    if (drawCalls.size() != 1 || hoverResets.size() != 1)
         return {};
 
     const uint32_t draw = code.Containing(drawCalls.front()).begin;
@@ -125,11 +132,16 @@ RefreshLocation LocateRefresh(const uint8_t* image, uintptr_t runtimeBase, uint3
     const uint32_t refresh = code.Call(hoverResets.front() + 43);
     const uint32_t getSelf = code.Call(hoverResets.front() + 5);
     if (!draw || !reset || code.Containing(refresh).begin != refresh ||
-        !code.Match(getSelf, viewSelfPattern) || !code.Match(refresh, invalidatePattern))
+        (!code.Match(getSelf, viewSelfPattern) &&
+         !code.Match(getSelf, "48 83 EC 18 45 33 D2 4C 8B C9 4C 89 12 4C 8B 41 20 4C 89 42 08")) ||
+        (!code.Match(refresh, invalidatePattern) &&
+         !code.Match(refresh, "48 89 5C 24 10 48 89 74 24 18 57 48 81 EC 80 00 00 00 0F 29 74 24 70")))
         return {};
 
     const auto refreshRange = code.Containing(refresh);
-    if (code.Find(invalidateParentPattern, refreshRange.begin, refreshRange.end).size() != 1)
+    const auto framedParent = code.Find(invalidateParentPattern, refreshRange.begin, refreshRange.end);
+    const auto stackParent = code.Find("48 8B 01 48 8D 54 24 30 FF 90 A8 02 00 00", refreshRange.begin, refreshRange.end);
+    if (framedParent.size() + stackParent.size() != 1)
         return {};
 
     // URLayerListView draws at slot 45 and clears its hover state at slot 52.

@@ -15,6 +15,10 @@ namespace ui { class Window; }
 
 namespace CustomAdjustmentLayer
 {
+bool LocateHelperCommand(const uint8_t* image, uint32_t imageSize, uint32_t textRva, uint32_t textSize,
+    uint32_t unwindRva, uint32_t unwindSize, Json::Value& entries, std::ostream& log);
+void InstallHelperCommand();
+
 // CSPMOD's own allocation. The host does not reserve this range for plug-ins.
 inline constexpr uint32_t UserStart = 0x43530000;
 inline constexpr size_t NativeCorrectionCommandCount = 9;
@@ -124,6 +128,7 @@ bool LocateCommandBindings(const uint8_t* image, uint32_t imageSize, uint32_t te
 using CreationGate = bool (*)();
 void Register(const AdjustmentLayer& adjustment, bool supportsCreation = true, CreationGate gate = nullptr);
 void Install();
+bool SupportsCreation(uint32_t type);
 bool TrackCanvasMouse(const MSG& message);
 bool CanSampleCanvas();
 bool RequestCanvasSample(const MSG& message);

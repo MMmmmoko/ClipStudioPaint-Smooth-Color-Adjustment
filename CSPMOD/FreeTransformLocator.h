@@ -3,14 +3,18 @@
 #include "json/json.h"
 #include <cstdint>
 #include <ostream>
+#include <string_view>
 
 namespace FreeTransform
 {
 inline constexpr uint32_t earlierManipulatorModeOffset = 0x194;
+inline constexpr uint32_t nativeReleaseSlot = 27;
 inline constexpr const char* Begin = "FreeTransform_Begin";
 inline constexpr const char* End = "FreeTransform_End";
 inline constexpr const char* Drag = "FreeTransform_Drag";
 inline constexpr const char* DerivedDrag = "FreeTransform_DerivedDrag";
+inline constexpr const char* Release = "FreeTransform_Release";
+inline constexpr const char* DerivedRelease = "FreeTransform_DerivedRelease";
 inline constexpr const char* Move = "FreeTransform_Move";
 inline constexpr const char* DerivedMove = "FreeTransform_DerivedMove";
 inline constexpr const char* CanvasRefresh = "FreeTransform_CanvasRefresh";
@@ -35,6 +39,7 @@ inline constexpr const char* ColorBytes = "FreeTransform_ColorBytes";
 inline constexpr const char* TileWidth = "FreeTransform_TileWidth";
 inline constexpr const char* TileHeight = "FreeTransform_TileHeight";
 
+bool UsesNativePreview(std::string_view productVersion);
 bool Locate(const uint8_t* image, uint32_t imageSize, uint32_t textRva, uint32_t textSize,
-    uint32_t unwindRva, uint32_t unwindSize, Json::Value& table, std::ostream& log);
+    uint32_t unwindRva, uint32_t unwindSize, Json::Value& table, std::ostream& log, bool nativePreview = false);
 }

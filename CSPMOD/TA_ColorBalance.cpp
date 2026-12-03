@@ -17,13 +17,14 @@ void TA_ColorBalance::Init()
 	pColorBalanceSkipTimer2 = AddressTable::GetAddress("ColorBalance_SkipTimer2");
 	if (pColorBalanceDialogFunc && pColorBalanceDialogFunc_Layer && pColorBalanceBeforeDrawFunc && pColorBalanceOnParamChangeFunc /*&& pColorBalanceSkipTimer*/ && pColorBalanceSkipTimer2)
 	{
-		isAvailable = true;
-
-
-		CSPMOD::Hook(pColorBalanceDialogFunc, Hook_ColorBalanceDialog,(void**)&orig_ColorBalanceDialog);
-		CSPMOD::Hook(pColorBalanceDialogFunc_Layer, Hook_ColorBalanceDialog_Layer,(void**)&orig_ColorBalanceDialog_Layer);
-		CSPMOD::Hook(pColorBalanceBeforeDrawFunc, Hook_ColorBalanceDialogBeforeDraw,(void**)&orig_ColorBalanceDialogBeforeDraw);
-		CSPMOD::Hook(pColorBalanceOnParamChangeFunc, Hook_ColorBalanceOnParamChange,(void**)&orig_ColorBalanceOnParamChange);
+        isAvailable = CSPMOD::Hook(pColorBalanceDialogFunc, Hook_ColorBalanceDialog,
+            reinterpret_cast<void**>(&orig_ColorBalanceDialog), CSPMOD::_HOOKREG_R11) &&
+            CSPMOD::Hook(pColorBalanceDialogFunc_Layer, Hook_ColorBalanceDialog_Layer,
+                reinterpret_cast<void**>(&orig_ColorBalanceDialog_Layer), CSPMOD::_HOOKREG_R11) &&
+            CSPMOD::Hook(pColorBalanceBeforeDrawFunc, Hook_ColorBalanceDialogBeforeDraw,
+                reinterpret_cast<void**>(&orig_ColorBalanceDialogBeforeDraw), CSPMOD::_HOOKREG_R11) &&
+            CSPMOD::Hook(pColorBalanceOnParamChangeFunc, Hook_ColorBalanceOnParamChange,
+                reinterpret_cast<void**>(&orig_ColorBalanceOnParamChange), CSPMOD::_HOOKREG_R11);
 
 
 		//点1在CSPHacker::DoPatchTimerPoint()里修改

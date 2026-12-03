@@ -231,7 +231,7 @@
     <ClCompile Include="..\Common\AddressGenerator\AddressGenerator_HSV.cpp" />
     <ClCompile Include="..\Common\AddressGenerator\AddressGenerator_LayerObject.cpp" />
     <ClCompile Include="..\Common\AddressGenerator\AddressGenerator_TimeLapseExport.cpp" />
-    <ClCompile Include="..\Common\AddressGenerator\AddressGenerator_ToneCurve.cpp" />
+    <ClCompile Include="ToneCurveLocator.cpp" />
     <ClCompile Include="AddressTable.cpp" />
     <ClCompile Include="AppSettings.cpp" />
     <ClCompile Include="CspData.cpp" />
@@ -296,10 +296,10 @@
     <Xml Include="DuiResource\themes\default\cspHelper_default\CheckFunction_Dlg.xml" />
     <Xml Include="DuiResource\themes\default\cspHelper_default\ColWheelWnd.xml" />
     <Xml Include="DuiResource\themes\default\cspHelper_default\ColWheelWndMenu.xml" />
-    <Xml Include="DuiResource\themes\default\cspHelper_default\HelperMenu.xml" />
     <Xml Include="DuiResource\themes\default\cspHelper_default\License_Dlg.xml" />
     <Xml Include="DuiResource\themes\default\cspHelper_default\ReplaceColorForm.xml" />
     <Xml Include="DuiResource\themes\default\cspHelper_default\TimeLapseExport_Dlg_.xml" />
+    <Xml Include="DuiResource\themes\default\cspHelper_default\HelperMenu.xml" />
     <Xml Include="DuiResource\themes\default\cspHelper_default\Update_Dlg.xml" />
     <Xml Include="DuiResource\themes\default\global.xml" />
   </ItemGroup>

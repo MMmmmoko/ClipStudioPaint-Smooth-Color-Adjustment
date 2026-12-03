@@ -1,53 +1,39 @@
 #pragma once
-#include<vector>
-#include"LayerObject.h"
+
+#include "LayerObject.h"
+
+#include <atomic>
+#include <vector>
+
 class ScriptAction_ApplyEffects
 {
-
 public:
-	bool CheckHasEffects();
-	void DoAction();
-	void GetProgress(uint32_t* processedLayerCount, uint32_t* totalLayerCount) 
-	{ *processedLayerCount= _processedLayerCount; *totalLayerCount= _totalLayerCount;};
+    static bool Available() { return LayerObject::ApplyEffectAvailable(); }
+    static void Enable();
+    static void Disable();
+    static bool IsEnabled() { return isEnabled; }
 
-	static bool Available() { return LayerObject::ApplyEffectAvailable(); };
-	static void Enable();
-	static void Disable();
-	static bool IsEnabled() { return isEnabled; };
-
-	bool IsEnd() { return  _isEnd; };
-
-
-
-
-
-	void DoInit();
-	bool DoProcessLayer();
-
-
-
-
-
-
+    bool CheckHasEffects();
+    void DoInit();
+    void DoProcessLayer();
+    bool IsEnd() const { return _isEnd; }
+    void GetProgress(uint32_t* processed, uint32_t* total) const
+    {
+        *processed = _processedLayerCount;
+        *total = _totalLayerCount;
+    }
 
 private:
-	static inline bool isEnabled = false;
+    const char* ApplyForLayer(LayerObject root, const std::vector<int>& path);
 
+    static inline bool isEnabled = false;
 
-
-	void _ApplyForLayer(const std::vector<int>& layerIndex);
-
-
-
-	LayerObject effectsGroup;
-	int effectsGroupIndex = -1;
-	std::atomic<uint32_t> _processedLayerCount = 0;
-	std::atomic<uint32_t> _totalLayerCount = 0;
-	std::atomic<bool> _isEnd = false;
-	std::vector<std::vector<int>> targetLayers;
-	
-
-	
-
-
+    uintptr_t documentRoot = 0;
+    LayerObject effectsGroup;
+    int effectsGroupIndex = -1;
+    std::atomic<uint32_t> _processedLayerCount = 0;
+    std::atomic<uint32_t> _totalLayerCount = 0;
+    std::atomic<bool> _isEnd = false;
+    std::vector<std::vector<int>> targetLayers;
 };
+

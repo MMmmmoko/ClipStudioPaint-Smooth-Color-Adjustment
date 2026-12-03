@@ -4,6 +4,8 @@
 #include "CustomAdjustmentLayer.h"
 #include "FreeTransformLocator.h"
 #include "LevelsPreview.h"
+#include "LayerObject.h"
+#include "TA_ToneCurve.h"
 #include "../Common/AddressGenerator/AddressGenerator.h"
 
 #include <winver.h>
@@ -19,9 +21,9 @@ namespace
 {
 // Increment when the address table format or locator results change.
 #ifdef CSPMOD_PRIVATE
-constexpr unsigned tableSchema = 37;
+constexpr unsigned tableSchema = 55;
 #else
-constexpr unsigned tableSchema = 38;
+constexpr unsigned tableSchema = 56;
 #endif
 constexpr auto tableName = L"CSPAddrTable.json";
 constexpr auto logName = L"CSPAddrTable.build.log";
@@ -181,10 +183,16 @@ bool AddressTable::LoadOrBuild()
     std::ostringstream featureLog;
     Json::Value verifiedFeatures(Json::objectValue);
     const auto& unwind = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-    const bool freeTransformReady = FreeTransform::Locate(image, static_cast<uint32_t>(ins.imageSize),
+    const bool layerObjectsReady = LayerObject::Locate(image, static_cast<uint32_t>(ins.imageSize),
         text->VirtualAddress, static_cast<uint32_t>(textSize), unwind.VirtualAddress, unwind.Size,
         verifiedFeatures, featureLog);
+    const bool freeTransformReady = FreeTransform::Locate(image, static_cast<uint32_t>(ins.imageSize),
+        text->VirtualAddress, static_cast<uint32_t>(textSize), unwind.VirtualAddress, unwind.Size,
+        verifiedFeatures, featureLog, FreeTransform::UsesNativePreview(ins.cspVersion));
     const bool levelsReady = LevelsPreview::Locate(image, static_cast<uint32_t>(ins.imageSize),
+        text->VirtualAddress, static_cast<uint32_t>(textSize), unwind.VirtualAddress, unwind.Size,
+        data ? data->VirtualAddress : 0, data ? data->Misc.VirtualSize : 0, verifiedFeatures, featureLog);
+    const bool toneCurveReady = TA_ToneCurve::Locate(image, static_cast<uint32_t>(ins.imageSize),
         text->VirtualAddress, static_cast<uint32_t>(textSize), unwind.VirtualAddress, unwind.Size,
         data ? data->VirtualAddress : 0, data ? data->Misc.VirtualSize : 0, verifiedFeatures, featureLog);
     const bool customAdjustmentReady = CustomAdjustmentLayer::Locate(image, static_cast<uint32_t>(ins.imageSize),
@@ -194,6 +202,9 @@ bool AddressTable::LoadOrBuild()
         CustomAdjustmentLayer::LocateDialogNavigation(image, static_cast<uint32_t>(ins.imageSize),
             text->VirtualAddress, static_cast<uint32_t>(textSize), unwind.VirtualAddress, unwind.Size,
             verifiedFeatures, featureLog);
+    CustomAdjustmentLayer::LocateHelperCommand(image, static_cast<uint32_t>(ins.imageSize),
+        text->VirtualAddress, static_cast<uint32_t>(textSize), unwind.VirtualAddress, unwind.Size,
+        verifiedFeatures, featureLog);
     const bool customAdjustmentMenuReady = customAdjustmentReady &&
         CustomAdjustmentLayer::LocateNativeMenu(image, static_cast<uint32_t>(ins.imageSize),
             text->VirtualAddress, static_cast<uint32_t>(textSize), unwind.VirtualAddress, unwind.Size,
@@ -206,6 +217,10 @@ bool AddressTable::LoadOrBuild()
         CustomAdjustmentLayer::LocateCommandBindings(image, static_cast<uint32_t>(ins.imageSize),
             text->VirtualAddress, static_cast<uint32_t>(textSize), unwind.VirtualAddress, unwind.Size,
             verifiedFeatures, featureLog);
+    const auto& located = std::as_const(verifiedFeatures);
+    if (located.isMember("CSPHelper_BindingDispatch") && located.isMember("CustomAdjustment_BindingToolbarRestore") &&
+        !located.isMember("CSPHelper_ToolbarRestore"))
+        verifiedFeatures["CSPHelper_ToolbarRestore"] = located["CustomAdjustment_BindingToolbarRestore"];
     if (!customAdjustmentReady)
         featureLog << "SKIP: CustomAdjustment dialog navigation and native menu require the layer factory and render callbacks.\n";
     if (!customAdjustmentMenuReady)
@@ -236,7 +251,8 @@ bool AddressTable::LoadOrBuild()
     for (const auto& name : verifiedFeatures.getMemberNames())
         entries[name] = verifiedFeatures[name];
     log << featureLog.str();
-    if (!freeTransformReady || !levelsReady || !customAdjustmentReady || !customAdjustmentNavigationReady ||
+    if (!layerObjectsReady || !freeTransformReady || !levelsReady || !toneCurveReady ||
+        !customAdjustmentReady || !customAdjustmentNavigationReady ||
         !customAdjustmentMenuReady ||
         !customAdjustmentCatalogReady || !customAdjustmentBindingsReady)
         SDL_LogError(SDL_LOG_CATEGORY_ERROR, "%s", featureLog.str().c_str());

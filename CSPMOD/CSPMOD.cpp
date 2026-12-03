@@ -20,6 +20,8 @@
 #include "PrivateFeatures.h"
 #endif
 
+#include <array>
+#include <limits>
 #include"duilib/third_party/libudis86/udis86.h"
 #include"DUI/CatDuiThread.h"
 
@@ -67,6 +69,7 @@ void CSPMOD::OnAttachCSP( uintptr_t moduleHandle)
 
 	CSPHelper::Init();
 	CspData::Init();
+	CustomAdjustmentLayer::InstallHelperCommand();
 	TA_HSV::Init();
 	TA_ColorBalance::Init();
 	TA_ToneCurve::Init();
@@ -146,7 +149,16 @@ static void* resolve_indirect(uint8_t* addr) {
 
 
 // 使用libudis86计算指令长度
-static size_t GetInstructionLength(const void* address, size_t minLength)
+struct HookRelocation
+{
+    size_t offset;
+    size_t instructionEnd;
+    uint8_t width;
+    bool branch;
+};
+
+static size_t ReadHookPrologue(const void* address, size_t minLength,
+    std::array<HookRelocation, 16>& relocations, size_t& relocationCount)
 {
     if (!address)
         return 0;
@@ -164,8 +176,61 @@ static size_t GetInstructionLength(const void* address, size_t minLength)
         if (!instruction || ud_insn_mnemonic(&decoder) == UD_Iinvalid)
             return 0;
         length += instruction;
+        size_t trailingImmediate = 0;
+        for (unsigned index = 0; const auto* operand = ud_insn_opr(&decoder, index); ++index)
+            if (operand->type == UD_OP_IMM)
+                trailingImmediate += operand->size / 8;
+        for (unsigned index = 0; const auto* operand = ud_insn_opr(&decoder, index); ++index)
+        {
+            const bool branch = operand->type == UD_OP_JIMM;
+            const bool ripMemory = operand->type == UD_OP_MEM && operand->base == UD_R_RIP;
+            if (!branch && !ripMemory)
+                continue;
+            const auto width = static_cast<uint8_t>((branch ? operand->size : operand->offset) / 8);
+            if ((width != 1 && width != 4) || width + trailingImmediate > instruction ||
+                relocationCount == relocations.size())
+                return 0;
+            relocations[relocationCount++] = {length - width - trailingImmediate, length, width, branch};
+        }
     }
     return length;
+}
+
+static uint8_t* AllocateHookTrampoline(const uint8_t* target, size_t size, int64_t low, int64_t high)
+{
+    SYSTEM_INFO system{};
+    GetSystemInfo(&system);
+    low = (std::max)(low, reinterpret_cast<int64_t>(system.lpMinimumApplicationAddress));
+    high = (std::min)(high, reinterpret_cast<int64_t>(system.lpMaximumApplicationAddress) - static_cast<int64_t>(size));
+    if (low > high)
+        return nullptr;
+
+    const uintptr_t alignment = system.dwAllocationGranularity;
+    const auto search = [alignment, size](uintptr_t first, uintptr_t last) -> uint8_t* {
+        for (auto address = first; address <= last;)
+        {
+            MEMORY_BASIC_INFORMATION region{};
+            if (!VirtualQuery(reinterpret_cast<void*>(address), &region, sizeof(region)))
+                break;
+            const auto end = reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize;
+            const auto aligned = (address + alignment - 1) & ~(alignment - 1);
+            if (region.State == MEM_FREE && aligned <= last && aligned < end && end - aligned >= size)
+                if (auto* memory = VirtualAlloc(reinterpret_cast<void*>(aligned), size,
+                    MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))
+                    return static_cast<uint8_t*>(memory);
+            if (end <= address)
+                break;
+            address = end;
+        }
+        return nullptr;
+    };
+    const auto origin = reinterpret_cast<int64_t>(target);
+    if (origin <= high)
+        if (auto* memory = search(static_cast<uintptr_t>((std::max)(origin, low)), static_cast<uintptr_t>(high)))
+            return memory;
+    if (low < origin)
+        return search(static_cast<uintptr_t>(low), static_cast<uintptr_t>((std::min)(origin - 1, high)));
+    return nullptr;
 }
 
 typedef uint8_t _2byteCode[2];
@@ -218,7 +283,9 @@ bool CSPMOD::Hook(void* targetFuncAddr, void* myFunc, void** out_origfunc, _HOOK
         target = static_cast<uint8_t*>(resolve_indirect(target));
 
     const size_t jumpSize = reg >= _HOOKREG_R8 ? 13 : 12;
-    const size_t savedSize = GetInstructionLength(target, jumpSize);
+    std::array<HookRelocation, 16> relocations{};
+    size_t relocationCount = 0;
+    const size_t savedSize = ReadHookPrologue(target, jumpSize, relocations, relocationCount);
     uint8_t replacement[48];
     if (savedSize < jumpSize || savedSize > sizeof(replacement))
         return false;
@@ -229,11 +296,48 @@ bool CSPMOD::Hook(void* targetFuncAddr, void* myFunc, void** out_origfunc, _HOOK
         memcpy(code + 10, JmpCode[reg], jumpSize - 10);
     };
 
-    auto* trampoline = static_cast<uint8_t*>(VirtualAlloc(nullptr, savedSize + jumpSize,
-        MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    // Intersect the reach of all external rel32 references. Internal branch
+    // offsets still point at the copied instructions and need no adjustment.
+    std::array<int32_t, 16> displacements{};
+    int64_t low = (std::numeric_limits<int64_t>::min)();
+    int64_t high = (std::numeric_limits<int64_t>::max)();
+    const auto origin = reinterpret_cast<int64_t>(target);
+    bool needsNearbyMemory = false;
+    for (size_t index = 0; index < relocationCount; ++index)
+    {
+        auto& relocation = relocations[index];
+        auto& displacement = displacements[index];
+        if (relocation.width == 1)
+            displacement = static_cast<int8_t>(target[relocation.offset]);
+        else
+            memcpy(&displacement, target + relocation.offset, sizeof(displacement));
+        const auto destination = static_cast<int64_t>(relocation.instructionEnd) + displacement;
+        if (relocation.branch && destination >= 0 && destination < static_cast<int64_t>(savedSize))
+        {
+            relocation.width = 0;
+            continue;
+        }
+        if (relocation.width != 4)
+            return false;
+        needsNearbyMemory = true;
+        low = (std::max)(low, origin + displacement - (std::numeric_limits<int32_t>::max)());
+        high = (std::min)(high, origin + displacement - (std::numeric_limits<int32_t>::min)());
+    }
+    const auto trampolineSize = savedSize + jumpSize;
+    auto* trampoline = needsNearbyMemory ? AllocateHookTrampoline(target, trampolineSize, low, high) :
+        static_cast<uint8_t*>(VirtualAlloc(nullptr, trampolineSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     if (!trampoline)
         return false;
     memcpy(trampoline, target, savedSize);
+    for (size_t index = 0; index < relocationCount; ++index)
+    {
+        const auto& relocation = relocations[index];
+        if (relocation.width == 4)
+        {
+            const auto adjusted = static_cast<int32_t>(origin - reinterpret_cast<int64_t>(trampoline) + displacements[index]);
+            memcpy(trampoline + relocation.offset, &adjusted, sizeof(adjusted));
+        }
+    }
     writeJump(trampoline + savedSize, target + savedSize);
 
     DWORD oldProtection = 0;

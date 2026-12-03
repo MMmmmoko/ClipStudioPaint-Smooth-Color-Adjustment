@@ -154,7 +154,7 @@ bool LevelsPreview::Locate(const uint8_t* image, uint32_t imageSize, uint32_t te
             const auto handler = code.Containing(at);
             if (!handler.begin || code.Relative(at + registration.callbackOffset, 3, 7) != handler.begin)
                 continue;
-            const auto types = code.Find("48 8D 48 08 48 8D 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 85 C0 0F 85 ?? ?? ?? ?? 48 8B 0E",
+            const auto types = code.Find("48 8D 48 08 48 8D 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 85 C0 0F 85 ?? ?? ?? ??",
                 handler.begin, at);
             const auto type = types.size() == 1 ? code.Relative(types.front() + 4, 3, 7) : 0;
             if (!inData(type, 8 + sizeof(levelsType)) ||
@@ -249,9 +249,13 @@ bool LevelsPreview::Locate(const uint8_t* image, uint32_t imageSize, uint32_t te
         return fail("LevelsPreview pixel timer event type");
     // Confirm that the scheduler records the tick time before invoking the
     // callback and discards its return value. The callback removes its own timer.
-    const auto dispatches = code.Find(
+    auto dispatches = code.Find(
         "48 8D 4B 58 48 8D 54 24 30 E8 ?? ?? ?? ?? 48 8D 4D ?? E8 ?? ?? ?? ?? 90 48 8D 55 ?? 48 8D 4D ?? E8 ?? ?? ?? ?? "
         "48 8B 43 20 48 85 C0 0F 84 ?? ?? ?? ?? 48 83 E0 FE 48 8D 4B 28 48 8D 55 ?? FF 50 08 90 48 8D 4D");
+    const auto reorderedDispatches = code.Find(
+        "48 8D 4B 58 48 8D 54 24 30 E8 ?? ?? ?? ?? 48 8D 4D ?? E8 ?? ?? ?? ?? 90 48 8D 55 ?? 48 8D 4D ?? E8 ?? ?? ?? ?? "
+        "48 8B 43 20 48 85 C0 0F 84 ?? ?? ?? ?? 48 8D 4B 28 48 83 E0 FE 48 8B 40 08 48 8D 55 ?? FF D0 90 48 8D 4D");
+    dispatches.insert(dispatches.end(), reorderedDispatches.begin(), reorderedDispatches.end());
     if (dispatches.size() != 1 ||
         !code.Match(code.Call(dispatches.front() + 9), "48 8B 42 08 48 89 41 08 48 8B C1 C3"))
         return fail("LevelsPreview recurring native timer");

@@ -1,562 +1,304 @@
-#include"AddressGenerator.h"
+#include "../../CSPMOD/LayerObject.h"
+#include "../../CSPMOD/NativeCode.h"
+#include "json/json.h"
 
+#include <ostream>
 
-
-void AddressGenerator::PushLayerObjectAddr()
+namespace
 {
-	//图层操作所需要的指针
-	Log("Start Find LayerObject Addresses...");
+using NativeCode::Code;
+using NativeCode::FunctionRange;
 
-	//图层/图层组基址/函数调用等基址
-	{
-		uint8_t layerObjectBaseAddrFeature[] = {
+constexpr auto stringConstructor = "40 53 48 83 EC 20 48 8D 05 ?? ?? ?? ?? 48 8B D9 48 89 01 "
+    "33 C0 48 89 41 08 48 89 41 10 E8";
+constexpr auto sharedCheck = "48 89 5C 24 10 57 48 83 EC 20 48 8B 59 08 33 FF 48 39 39 40 0F 95 C7 48 85 DB";
 
+std::vector<uint32_t> Find(const Code& code, FunctionRange function, std::string_view pattern)
+{
+    return function.begin ? code.Find(pattern, function.begin, function.end) : std::vector<uint32_t>{};
+}
 
-	0x40,0x53,0x48,0x83,0xEC,0x20,
-	0x48,0x83,0x3D,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,0x00,
-	0x48,0x8B,0xD9,0x74,0x36,0xE8,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-	0x8B,0xC8,0xE8,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-	0x85,0xC0,0x75,0x2E,0x48,0x8B,0xCB
+bool HasCall(const Code& code, FunctionRange function, uint32_t target)
+{
+    for (const auto call : Find(code, function, "E8 ?? ?? ?? ??"))
+        if (code.Call(call) == target)
+            return true;
+    return false;
+}
 
+struct Label
+{
+    uint32_t instruction;
+    uint32_t id;
+    uint32_t lookup;
+    uint32_t resource;
+    FunctionRange function;
+};
 
-	//	40,53,48,83,EC,20,
-	//48,83,3D,??, ??,??,??,00,
-	//48,8B,D9,74,36,E8, ? ? , ? ? , ? ? , ? ? ,
-	//8B,C8,E8, ? ? , ? ? , ? ? , ? ? ,
-	//85,C0,75,2E,48,8B,CB
-		};
+std::vector<Label> FindLabels(const Code& code, const uint8_t* image)
+{
+    struct Pattern { const char* bytes; uint32_t lookupOffset; };
+    constexpr Pattern patterns[] = {
+        {"4C 8B C0 BA ?? ?? ?? 00 48 8D 4C 24 ?? E8", 13},
+        {"4C 8B C0 BA ?? ?? ?? 00 48 8D 4D ?? E8", 12},
+        {"4C 8B C0 BA ?? ?? ?? 00 48 8D 8D ?? ?? ?? ?? E8", 15},
+    };
+    std::vector<Label> labels;
+    for (const auto& pattern : patterns)
+        for (const auto at : code.Find(pattern.bytes))
+        {
+            const auto function = code.Containing(at);
+            const auto lookup = code.Call(at + pattern.lookupOffset);
+            const auto resource = function.begin && at >= function.begin + 5 ? code.Call(at - 5) : 0;
+            uint32_t id = 0;
+            memcpy(&id, image + at + 4, sizeof(id));
+            const auto item = id & 0xffff;
+            if (lookup && resource && (item == 0x3c || item == 0x3d ||
+                (item >= 0x8c && item <= 0x8e) || (item >= 0x340 && item <= 0x380)))
+                labels.push_back({at, id, lookup, resource, function});
+        }
+    return labels;
+}
 
+bool IsWeakLock(const Code& code, const uint8_t* image, uint32_t at, uint32_t objectOffset)
+{
+    if (!code.Match(at, "45 33 D2 4C 8B C9 4C 89 12 4C 8B 81 ?? ?? 00 00 "
+            "4C 89 42 08 4D 85 C0 74 ?? 41 8B 40 08 85 C0 74 ?? 8D 48 01 F0 41 0F B1 48 08") ||
+        !code.Match(at + 58, "49 8B 81 ?? ?? 00 00 48 89 02"))
+        return false;
 
-		bool success = false;
-		for (uint32_t i = 0; i + sizeof(layerObjectBaseAddrFeature) <= _codeMemSize; i++)
-		{
-			if (_MatchFeatureCode(_codeMem + i, layerObjectBaseAddrFeature, sizeof(layerObjectBaseAddrFeature)))
-			{
-				Log("LayerObject Base Addr Finded.");
-				uint32_t addrOff = *(uint32_t*)(_codeMem + i + 9);
-				addrJson["CspAddressRVA"]["LayerObject_Base"] = _VA + i + 9 + 5 + addrOff;
-				success = true;
-				break;
-			}
+    uint32_t controlField = 0;
+    uint32_t objectField = 0;
+    memcpy(&controlField, image + at + 12, sizeof(controlField));
+    memcpy(&objectField, image + at + 61, sizeof(objectField));
+    return objectField == objectOffset && controlField == objectField + sizeof(uintptr_t);
+}
+}
 
-	}
+bool LayerObject::Locate(const uint8_t* image, uint32_t imageSize, uint32_t textRva, uint32_t textSize,
+    uint32_t unwindRva, uint32_t unwindSize, Json::Value& entries, std::ostream& log)
+{
+    const auto fail = [&log](const char* feature) {
+        log << "ERROR: ApplyEffects " << feature << " missing, ambiguous, or failed its ABI checks.\n";
+        return false;
+    };
+    if (!image || !textRva || textRva >= imageSize || !textSize || textSize > imageSize - textRva ||
+        !unwindRva || unwindRva >= imageSize || unwindSize > imageSize - unwindRva ||
+        unwindSize < sizeof(FunctionRange) || unwindSize % sizeof(FunctionRange))
+        return fail("PE sections");
+    const Code code(image, imageSize, textRva, textSize,
+        reinterpret_cast<const FunctionRange*>(image + unwindRva), unwindSize / sizeof(FunctionRange));
 
+    const auto roots = code.Find("40 53 48 83 EC 20 48 83 3D ?? ?? ?? ?? 00 48 8B D9 74 36 E8 ?? ?? ?? ?? "
+        "8B C8 E8 ?? ?? ?? ?? 85 C0 75 2E 48 8B CB");
+    const auto root = roots.size() == 1 ? code.Relative(roots.front() + 6, 3, 8) : 0;
+    if (!root || imageSize - root < sizeof(uintptr_t))
+        return fail("application controller");
 
+    // The native up/down wrappers build their undo labels and pass the shared controller to
+    // paired mutation functions. Both mutations read the same current layer first.
+    const auto labels = FindLabels(code, image);
+    struct Move { Label label; uint32_t current; };
+    std::vector<Move> moves;
+    for (const auto& label : labels)
+    {
+        const auto item = label.id & 0xffff;
+        if (item < 0x340 || item > 0x380)
+            continue;
+        for (const auto call : Find(code, label.function,
+            "48 8D 54 24 ?? 48 8D 4C 24 ?? E8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 85 C0"))
+        {
+            if (call <= label.instruction || call - label.instruction >= 0x60)
+                continue;
+            const auto mutation = code.Containing(code.Call(call + 10));
+            const auto access = Find(code, mutation, "48 8D 54 24 ?? 48 8B 09 E8 ?? ?? ?? ?? 90 0F 57 C0");
+            if (access.size() != 1)
+                continue;
+            const auto current = code.Call(access.front() + 8);
+            if (Find(code, code.Containing(current),
+                "48 8B 89 00 01 00 00 48 85 C9 74 ?? 48 8D 54 24").size() == 1)
+                moves.push_back({label, current});
+        }
+    }
+    const Move* up = nullptr;
+    const Move* down = nullptr;
+    for (const auto& a : moves)
+        for (const auto& b : moves)
+            if (a.current == b.current && a.label.id + 2 == b.label.id &&
+                a.label.lookup == b.label.lookup && a.label.resource == b.label.resource)
+            {
+                if (up)
+                    return fail("layer order pair");
+                up = &a;
+                down = &b;
+            }
+    if (!up)
+        return fail("layer order pair");
 
-	//图层选择函数的基址
-	{
-		uint8_t layerObjectSelectThisLayerFuncFeature[] = {
+    // Selection compares the shared layer argument against the same native current-layer getter.
+    uint32_t select = 0;
+    uint32_t check = 0;
+    const auto checks = code.Find(sharedCheck);
+    for (const auto at : code.Find("E8 ?? ?? ?? ?? 90 49 8B ?? 48 39 44 24 ?? 0F 85"))
+    {
+        if (code.Call(at) != up->current)
+            continue;
+        const auto function = code.Containing(at);
+        for (const auto candidate : checks)
+        {
+            if (!HasCall(code, function, candidate))
+                continue;
+            if (select)
+                return fail("select layer");
+            select = function.begin;
+            check = candidate;
+        }
+    }
+    if (!select)
+        return fail("select layer");
 
-0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,
-0x57,0x48,0x8D,0xAC,0x24,0xE0,0xFE,0xFF,0xFF,0x48,0x81
-,0xEC,0x20,0x02,0x00,0x00,
-0x48,0x8B,0x05,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-0x48,0x33,0xC4,0x48,0x89,0x85,0x10,0x01,
-0x00,0x00,0x44,0x89,0x4C,0x24,0x28,0x41,
-0x8B,0xD8,0x4C,0x8B,0xF2,0x4C,0x8B,0xF9,
-0x48,0x89,0x4C,0x24,0x60,0x48,0x89,0x54,
-0x24,0x68,0x48,0x8B,0x01,0x48,0x89,0x44,
-0x24,0x30,0x48,0x8B,0x49,0x08,0x48,0x89,0x4C,0x24,0x38
-		};
-		bool success = false;
-		for (uint32_t i = 0; i + sizeof(layerObjectSelectThisLayerFuncFeature) <= _codeMemSize; i++)
-		{
-			if (_MatchFeatureCode(_codeMem + i, layerObjectSelectThisLayerFuncFeature, sizeof(layerObjectSelectThisLayerFuncFeature)))
-			{
-				Log("LayerObject SelectThisLayer Func Finded.");
-				addrJson["CspAddressRVA"]["LayerObject_SelectThisLayer_Func"] = _VA + i;
-				success = true;
-				break;
-			}
-		}
-		if (!success)
-			LogError( "LayerObject SelectThisLayer Func Not Found!");
-	}
+    // The leaf count and group predicates witness the packed layout. Follow the adjacent
+    // parent weak-reference getter rather than chasing pointers through the document UI.
+    uint32_t childCount = 0;
+    uint32_t group = 0;
+    uint32_t parent = 0;
+    for (const auto count : code.Find("48 8B 81 ?? 01 00 00 48 2B 81 ?? 01 00 00 48 C1 F8 04 C3"))
+    {
+        const auto children = image[count + 10];
+        if ((children != 0xe0 && children != 0xe8) || image[count + 3] != children + 8)
+            continue;
+        const auto end = (std::min)(count + 0x2800, textRva + textSize);
+        for (const auto at : code.Find("8B 81 ?? 01 00 00 83 E0 01 C3", count, end))
+        {
+            if (image[at + 2] != children - 0x24)
+                continue;
+            for (const auto lockBody : code.Find("45 33 D2 4C 8B C9 4C 89 12 4C 8B 81 ?? 01 00 00", count, at))
+            {
+                if (!IsWeakLock(code, image, lockBody, 0x100 + children - 0x20))
+                    continue;
+                if (parent)
+                    return fail("layer tree layout");
+                childCount = count;
+                group = at;
+                parent = code.Match(lockBody - 4, "48 83 EC 18") ? lockBody - 4 : lockBody;
+            }
+        }
+    }
+    if (!parent)
+        return fail("layer tree layout");
 
-	//图层复制函数的基址
-	{
-		uint8_t layerObjectDuplicateFuncFeature[] = {
-		0X48,0x89,0x5C,0x24,0x10,0x48,0x89,0x7C,0x24,0x18,
-		0x55,0x48,0x8D,0x6C,0x24,0xA0,0x48,0x81,0xEC,
-		0x60,0x01,0x00,0x00,
-		0x48,0x8B,0x05,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-		0x48,0x33,0xC4,0x48,0x89,0x45,0x50,0x48,0x8B,
-		0xD9,0x48,0x89,0x4C,0x24,0x50,0x48,0x8B,0x01,
-		0x48,0x89,0x44,0x24,0x30,0x48,0x8B,0x49,0x08,
-		0x48,0x89,0x4C,0x24,0x38,0xBF,0x01,0x00,0x00,
-		0x00,0x48,0x85,0xC9,0x74,0x07
-		};
-		bool success = false;
-		for (uint32_t i = 0; i + sizeof(layerObjectDuplicateFuncFeature) <= _codeMemSize; i++)
-		{
-			if (_MatchFeatureCode(_codeMem + i, layerObjectDuplicateFuncFeature, sizeof(layerObjectDuplicateFuncFeature)))
-			{
-				Log("LayerObject Duplicate Func Finded.");
-				addrJson["CspAddressRVA"]["LayerObject_Duplicate_Func"] = _VA + i;
-				success = true;
-				break;
-			}
-		}
-		if (!success)
-			LogError( "LayerObject Duplicate Func Not Found!");
+    const auto sameNamespace = [&](const Label& label) {
+        return label.lookup == up->label.lookup && label.resource == up->label.resource &&
+            label.id >> 16 == up->label.id >> 16;
+    };
 
-	}
+    uint32_t duplicate = 0;
+    const auto duplicateCalls = code.Find("E8 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 90");
+    for (const auto& label : labels)
+    {
+        const auto item = label.id & 0xffff;
+        if (!sameNamespace(label) || (item != 0x3c && item != 0x3d) || !HasCall(code, label.function, check))
+            continue;
+        for (const auto at : duplicateCalls)
+        {
+            auto weakLock = code.Call(at);
+            if (code.Call(at + 8) != label.function.begin || !weakLock)
+                continue;
+            if (code.Match(weakLock, "48 83 EC 18"))
+                weakLock += 4;
+            if (IsWeakLock(code, image, weakLock, 0xf0))
+            {
+                if (duplicate && duplicate != label.function.begin)
+                    return fail("duplicate layer");
+                duplicate = label.function.begin;
+            }
+        }
+    }
+    if (!duplicate)
+        return fail("duplicate layer");
 
+    uint32_t merge = 0;
+    uint32_t construct = 0;
+    uint32_t destruct = 0;
+    const Label* mergeLabel = nullptr;
+    for (const auto& label : labels)
+    {
+        const auto item = label.id & 0xffff;
+        if (!sameNamespace(label) || (item != 0x8c && item != 0x8d) ||
+            !HasCall(code, label.function, check))
+            continue;
+        for (const auto at : Find(code, label.function, "48 89 44 24 20"))
+        {
+            if (at < label.instruction)
+                continue;
+            const auto callAt = code.Match(at + 11, "48 8D 55 ?? 48 8D 4C 24 ?? E8 ?? ?? ?? ?? 85 C0")
+                ? at + 20 : at + 21;
+            if (at + 26 > label.function.end ||
+                !code.Match(callAt, "E8 ?? ?? ?? ?? 85 C0"))
+                continue;
+            const auto target = code.Call(callAt);
+            const auto core = code.Containing(target);
+            if (core.begin != target ||
+                (Find(code, core, "83 7D ?? 00 75 ?? 41 8B 5D 00 89 5D ?? E9").empty() &&
+                 Find(code, core, "83 BD ?? 00 00 00 00 75 ?? 48 8B 45 ?? 44 8B 38 E9").empty()))
+                continue;
+            for (const auto call : Find(code, label.function, "E8 ?? ?? ?? ??"))
+            {
+                const auto callee = code.Call(call);
+                if (call >= label.instruction || !code.Match(callee, stringConstructor))
+                    continue;
+                if (merge)
+                    return fail("merge down");
+                merge = target;
+                construct = callee;
+                mergeLabel = &label;
+            }
+        }
+    }
+    if (!merge)
+        return fail("merge down");
 
-	//图层设置可见性
-	//实际代码中没有用到 且在新版本中提示找不到目标函数，这段舍弃掉先
+    // Destructor discovery uses the same PWString vtable as the constructor.
+    const auto stringVtable = code.Relative(construct + 6, 3, 7);
+    for (const auto at : code.Find("40 53 48 83 EC 20 48 8D 05 ?? ?? ?? ?? 48 89 01 48 8B 59 10 48 85 DB"))
+        if (code.Relative(at + 6, 3, 7) == stringVtable)
+        {
+            if (destruct)
+                return fail("PWString destructor");
+            destruct = at;
+        }
+    if (!destruct)
+        return fail("PWString destructor");
 
-	//{
+    uint32_t mergeSelected = 0;
+    for (const auto& label : labels)
+        if (sameNamespace(label) && label.id == mergeLabel->id + 1 &&
+            HasCall(code, label.function, check) && HasCall(code, label.function, construct))
+        {
+            if (mergeSelected)
+                return fail("merge selected layers");
+            mergeSelected = label.function.begin;
+        }
+    if (!mergeSelected)
+        return fail("merge selected layers");
 
-	//	uint8_t layerObjectSetVisibleFuncFeature[] = {
-	//		0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x4C,0x24,0x08,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8B,0xEC,0x48,0x83,0xEC,0x70,0x4D,0x8B,0xE0,0x44,0x8B,0xEA,0x4C,0x8B,0xF1,0x48,0x8B,0x09,0x48,0x85,0xC9,0x75,0x3D
-	//	};
-	//	bool success = false;
-	//	for (uint32_t i = 0; i + sizeof(layerObjectSetVisibleFuncFeature) <= _codeMemSize; i++)
-	//	{
-	//		if (_MatchFeatureCode(_codeMem + i, layerObjectSetVisibleFuncFeature, sizeof(layerObjectSetVisibleFuncFeature)))
-	//		{
-	//			Log("LayerObject SetVisible Func Finded.");
-	//			addrJson["CspAddressRVA"]["LayerObject_SetVisible_Func"] = _VA + i;
-	//			success = true;
-	//			break;
-	//		}
-	//	}
-	//	if (!success)
-	//		LogError( "LayerObject SetVisible Func Not Found!");
-
-	//}
-
-
-	//获取菜单参数2
-	{
-
-		uint8_t layerObjectGetMenuParam2FuncFeature[] = {
-	0x40,0x53,0x48,0x83,0xEC,0x20,//6
-	0x48,0x8D,0x05,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,//7
-	0x48,0x8B,0xD9,0x48,0x89,0x01,0x33,0xC0,//8
-	0x48,0x89,0x41,0x08,0x48,0x89,0x41,0x10,//8
-	0xE8,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,0x48,0x8B,0xC3,0x48,0x83,0xC4,0x20,0x5B,0xC3
-		
-		
-	//		40,53,48,83,EC,20,
-	//48,8D,05,??,??,??,??,
-	//48,8B,D9,48,89,01,33,C0,
-	//48,89,41,08,48,89,41,10,
-	//E8,??, ??,??,??,48,8B,C3,48,83,C4,20,5B,C3
-		};
-		//上面的特征会找到两个函数，需要另一个feature来确定上方的一部分通配符数值
-		uint8_t layerObjectGetMenuParam2InternalFuncFeature[] =
-		{
-			0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x6C,0x24,0x18,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0x59,0x10,0x33,0xED,0x48,0x89,0x69,0x08,0x48,0x8B,0xF9,0x48,0x89,0x69,0x10,0x48,0x85,0xDB,0x74,0x37
-		};
-		//先寻找下方特征
-		bool success = false;
-		uint32_t resultValue = 0;
-		for (uint32_t i = 0; i + sizeof(layerObjectGetMenuParam2InternalFuncFeature) <= _codeMemSize; i++)
-		{
-			if (_MatchFeatureCode(_codeMem + i, layerObjectGetMenuParam2InternalFuncFeature, sizeof(layerObjectGetMenuParam2InternalFuncFeature)))
-			{
-				success = true;
-				resultValue = i;
-				break;
-			}
-		}
-
-		if (success)
-		{
-			success = false;
-			for (uint32_t i = 0; i + sizeof(layerObjectGetMenuParam2FuncFeature) <= _codeMemSize; i++)
-			{
-				if (_MatchFeatureCode(_codeMem + i, layerObjectGetMenuParam2FuncFeature, sizeof(layerObjectGetMenuParam2FuncFeature)))
-				{
-					//如果匹配成功，需要在确认第二个通配符数值
-					uint32_t calcAddress = i + 34 + *(uint32_t*)(_codeMem + i + 30);
-
-					if (calcAddress == resultValue)
-					{
-						Log("LayerObject GetMenuFuncParam2 Func Finded.");
-						addrJson["CspAddressRVA"]["LayerObject_GetMenuFuncParam2_Func"] = _VA + i;
-						addrJson["CspAddressRVA"]["LayerObject_ReleaseMenuFuncParam2_Func"] = _VA + i+0x30;
-						success = true;
-					}
-					break;
-				}
-			}
-		}
-		else
-			LogError( "LayerObject GetMenuFuncParam2 Func Not Found!");
-
-
-	}
-
-
-#if 0
-
-	//获取菜单参数3
-	//菜单参数3的数值这里也一并获取
-	uint32_t _param3MagicAddr = 0;
-	{
-		uint8_t layerObjectGetMenuParam3FuncFeature[] = {
-0x40,0x53,0x48,0x83,0xEC,0x20,
-0x48,0x8D,0x05,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-0x48,0x8B,0xD9,0x48,0x89,0x01,0x48,0x83,0xC1,0x08,
-0xE8,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-0x33,0xC0,0x48,0x89,0x43,0x38,0x48,0x89,0x43,
-0x40,0x48,0x8B,0xC3,0x48,0x83,0xC4,0x20,0x5B,
-0xC3,0xCC,0x48,0x89,0x5C,0x24,0x08,0x57,0x48,
-0x83,0xEC,0x20,0x48,0x8B,0x59,0x08,0x48,0x8B,
-0xF9,0x48,0x85,0xDB
-
- //40, 53, 48, 83, EC, 20,
- //48, 8D, 05,??, ??,??,??,
- //48, 8B, D9, 48, 89, 01, 48, 83, C1, 08,
- //E8,??, ??,??,??,
- //33, C0, 48, 89, 43, 38, 48, 89, 43,
- //40, 48, 8B, C3, 48, 83, C4, 20, 5B,
- //C3, CC, 48, 89, 5C, 24, 08, 57, 48,
- //83, EC, 20, 48, 8B, 59, 08, 48, 8B,
- //F9, 48, 85, DB
-		};
-	
-		bool success = false;
-		for (uint32_t i = 0; i + sizeof(layerObjectGetMenuParam3FuncFeature) <= _codeMemSize; i++)
-		{
-			if (_MatchFeatureCode(_codeMem + i, layerObjectGetMenuParam3FuncFeature, sizeof(layerObjectGetMenuParam3FuncFeature)))
-			{
-				Log("LayerObject GetFuncParam3 Func Finded.");
-				addrJson["CspAddressRVA"]["LayerObject_GetMenuFuncParam3_Func"] = _VA + i ;
-
-				_param3MagicAddr = *(uint32_t*)(_codeMem + i + 9)+i+9+4;
-
-				success = true;
-				break;
-			}
-		}
-		if (!success)
-			LogError( "LayerObject GetMenuFuncParam3 Func Not Found!");
-	}
-	//释放菜单参数3
-	{
-		uint8_t layerObjectReleaseMenuParam3FuncFeature[] = {
-
-		0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,
-		0x48,0x8D,0x05,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-		0x48,0x8B,0xF9,0x48,0x89,0x01,0x48,0x8B,0x59,0x40,
-		0x48,0x85,0xDB,0x74,0x37,0x48,0x89,0x74,0x24,0x30,
-		0xBE,0xFF,0xFF,0xFF,0xFF,0x8B,0xC6,0xF0,0x0F,0xC1,
-		0x43,0x08,0x83,0xF8,0x01,0x75,0x1C,0x48,0x8B,0x03,
-		0x48,0x8B,0xCB,0xFF,0x50,0x08,0xF0,0x0F,0xC1,0x73,
-		0x0C,0x83,0xFE,0x01,0x75,0x09,0x48,0x8B,0x03,0x48,
-		0x8B,0xCB,0xFF,0x50,0x10,0x48,0x8B,0x74,0x24,0x30,
-		0x48,0x8D,0x4F,0x08,0x48,0x8B,0x5C,0x24,0x38,0x48,
-		0x83,0xC4,0x20,0x5F
-		};
-
-
-		//函数头部特征，4.2.0之后 此特征不可用
-		//发现其缺省的那个地址可以直接从获取参数三的函数内部得到
-		//uint8_t layerObjectReleaseMenuParam3FuncFeature[] = {
-		// FF, 15,??, ??,??,??,
-		// CC, CC, CC, CC, CC,
-		// CC, CC, CC, CC, CC,
-		// CC, CC, CC, CC,
-		// 48, 89, 5C, 24, 10, 57, 48, 83, EC, 20,
-		// 48, 8D, 05,??, ??,??,??,
-		// 48, 8B, F9, 48, 89, 01, 48, 8B, 59, 40,
-		// 48, 85, DB, 74, 37, 48, 89, 74, 24, 30,
-		// BE, FF, FF, FF, FF, 8B, C6, F0, 0F, C1,
-		// 43, 08, 83, F8, 01, 75, 1C, 48, 8B, 03,
-		// 48, 8B, CB, FF, 50, 08, F0, 0F, C1, 73,
-		// 0C, 83, FE, 01, 75, 09, 48, 8B, 03, 48,
-		// 8B, CB, FF, 50, 10, 48, 8B, 74, 24, 30,
-		// 48, 8D, 4F, 08, 48, 8B, 5C, 24, 38, 48,
-		// 83, C4, 20, 5F
-		//};
-	
-		bool success = false;
-		for (uint32_t i = 0; i + sizeof(layerObjectReleaseMenuParam3FuncFeature) <= _codeMemSize; i++)
-		{
-			if (_MatchFeatureCode(_codeMem + i, layerObjectReleaseMenuParam3FuncFeature, sizeof(layerObjectReleaseMenuParam3FuncFeature)))
-			{
-				//检查特诊地址
-				uint32_t targetAddr = *(uint32_t*)(_codeMem + i + 13) + i + 13 + 4;
-				if (targetAddr != _param3MagicAddr)continue;
-
-				Log("LayerObject ReleaseFuncParam3 Func Finded.");
-				addrJson["CspAddressRVA"]["LayerObject_ReleaseMenuFuncParam3_Func"] = _VA + i + 20;
-				success = true;
-				break;
-			}
-		}
-		if (!success)
-			LogError( "LayerObject ReleaseMenuFuncParam3 Func Not Found!");
-	}
-
-
-#endif // 0
-
-	//图层上移1层
-	{
-		//因为搜出来了两个函数，所以选择了这里尝试了向上搜索最近函数，这之间的空间能有一些区分
-		//后面的特征基本和“图层下移一层”是一样的
-		uint8_t layerObjectMoveUpFuncFeature[] = {
-		0xC3,0xCC,0xCC,0xCC,0xCC,
-		0xCC,0xCC,0xCC,0xCC,0xCC,
-		0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,
-		0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x56,
-		0x41,0x57,0x48,0x8D,0x6C,0x24,0xB0,0x48,0x81,
-		0xEC,0x50,0x01,0x00,0x00,
-		0x48,0x8B,0x05,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-		0x48,0x33,0xC4,0x48,0x89,0x45,0x40,0x48,0x8B,0xFA,
-		0x4C,0x8B,0xF9,0x48,0x89,0x4C,0x24,0x60,0x48,0x8D,0x54,0x24,0x50,0x48,0x8B,0x09
-		};
-		bool success = false;
-		for (uint32_t i = 0; i + sizeof(layerObjectMoveUpFuncFeature) <= _codeMemSize; i++)
-		{
-			if (_MatchFeatureCode(_codeMem + i, layerObjectMoveUpFuncFeature, sizeof(layerObjectMoveUpFuncFeature)))
-			{
-				Log("LayerObject MoveUp Func Finded.");
-				addrJson["CspAddressRVA"]["LayerObject_MoveUp_Func"] = _VA + i+16;
-				success = true;
-				break;
-			}
-		}
-		if (!success)
-			LogError( "LayerObject MoveUp Func Not Found!");	
-	}
-	//图层下移1层
-	{
-		//因为搜出来了两个函数，所以选择了这里尝试了向上搜索最近函数，这之间的空间能有一些区分
-		//后面的特征基本和“图层下移一层”是一样的
-		uint8_t layerObjectMoveDownFuncFeature[] = {
-0xC3,0xCC,0xCC,0xCC,0xCC,
-0xCC,0xCC,0xCC,0xCC,0xCC,
-0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x56,
-0x41,0x57,0x48,0x8D,0x6C,0x24,0xB0,0x48,0x81,
-0xEC,0x50,0x01,0x00,0x00,
-0x48,0x8B,0x05,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-0x48,0x33,0xC4,0x48,0x89,0x45,0x40,0x48,0x8B,0xFA,
-0x4C,0x8B,0xF9,0x48,0x89,0x4C,0x24,0x60,0x48,0x8D,0x54,0x24,0x50,0x48,0x8B,0x09
-		};
-		bool success = false;
-		for (uint32_t i = 0; i + sizeof(layerObjectMoveDownFuncFeature) <= _codeMemSize; i++)
-		{
-			if (_MatchFeatureCode(_codeMem + i, layerObjectMoveDownFuncFeature, sizeof(layerObjectMoveDownFuncFeature)))
-			{
-				Log("LayerObject MoveDown Func Finded.");
-				addrJson["CspAddressRVA"]["LayerObject_MoveDown_Func"] = _VA + i+10;
-				success = true;
-				break;
-			}
-		}
-		if (!success)
-			LogError( "LayerObject MoveDown Func Not Found!");	
-	}
-	//图层向下合并
-	{
-
-		//这个也能用外部调用特征来定位，但是已经写好能运行了，就暂时不进行修改、
-		//如果以后这里有问题了再改
-
-		//因为搜出来了两个函数，所以选择了这里尝试了向上搜索最近函数，这之间的空间能有一些区分
-		//后面的特征基本和“图层下移一层”是一样的
-		uint8_t layerObjectMergeDownFuncFeature[] = {
-
-0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57,0x41,
-0x56,0x41,0x57,0x48,0x8D,0xAC,0x24,0x50,0xFF,
-0xFF,0xFF,0x48,0x81,0xEC,0xB0,0x01,0x00,0x00,
-0x48,0x8B,0x05,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-0x48,0x33,0xC4,0x48,0x89,0x85,0xA8,0x00,0x00,0x00,
-0x4D,0x8B,0xF8,0x44,0x8B,0xF2,0x48,0x8B,0xD9,0x48,
-0x89,0x4C,0x24,0x60,0x48,0x8B,0x01,0x48,0x89,0x44,
-0x24,0x40,0x48,0x8B,0x49,0x08,0x48,0x89,0x4C,0x24,
-0x48,0xBF,0x01,0x00,0x00,0x00,0x48,0x85,0xC9,0x74,0x07
-
-
-
-
-//48,89,5C,24,20,55,56,57,41,
-//56,41,57,48,8D,AC,24,50,FF,
-//FF,FF,48,81,EC,B0,01,00,00,
-//48,8B,05,??, ??,??,??,
-//48,33,C4,48,89,85,A8,00,00,00,
-//4D,8B,F8,44,8B,F2,48,8B,D9,48,
-//89,4C,24,60,48,8B,01,48,89,44,
-//24,40,48,8B,49,08,48,89,4C,24,
-//48,BF,01,00,00,00,48,85,C9,74,07
-		};
-		uint8_t layerObjectMergeDownFuncFeature_UDM[] = {
-
-0x40,0x55,0x53,0x56,0x57,0x41,
-0x56,0x48,0x8D,0xAC,0x24,0x60,0xFF,
-0xFF,0xFF,0x48,0x81,0xEC,0xA0,0x01,0x00,0x00,
-0x48,0x8B,0x05,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-0x48,0x33,0xC4,0x48,0x89,0x85,0x90,0x00,0x00,0x00,
-0x4D,0x8B,0xF0,0x8B,0xFA,0x48,0x8B,0xD9,0x48,0x89,
-0x4C,0x24,0x60,0x48,0x8B,0x01,0x48,0x89,0x44,0x24,
-0x40,0x48,0x8B,0x49,0x08,0x48,0x89,0x4C,0x24,0x48,
-0xBE,0x01,0x00,0x00,0x00,0x48,0x85,0xC9,0x74,0x07
-
-//40,55,53,56,57,41,
-//56,48,8D,AC,24,60,FF,
-//FF,FF,48,81,EC,A0,01,00,00,
-//48,8B,05,??, ??,??,??,
-//48,33,C4,48,89,85,90,00,00,00,
-//4D,8B,F0,8B,FA,48,8B,D9,48,89,
-//4C,24,60,48,8B,01,48,89,44,24,
-//40,48,8B,49,08,48,89,4C,24,48,
-//BE,01,00,00,00,48,85,C9,74,07
-		};
-
-
-
-
-
-		bool success = false;
-		for (uint32_t i = 0; i + sizeof(layerObjectMergeDownFuncFeature) <= _codeMemSize; i++)
-		{
-			if (_MatchFeatureCode(_codeMem + i, layerObjectMergeDownFuncFeature, sizeof(layerObjectMergeDownFuncFeature)))
-			{
-				Log("LayerObject MergeDown Func Finded.");
-				addrJson["CspAddressRVA"]["LayerObject_MergeDown_Func"] = _VA + i;
-				success = true;
-				break;
-			}
-		}
-		if (!success)
-		{
-			//寻找UDM特征？
-			for (uint32_t i = 0; i + sizeof(layerObjectMergeDownFuncFeature_UDM) <= _codeMemSize; i++)
-			{
-				if (_MatchFeatureCode(_codeMem + i, layerObjectMergeDownFuncFeature_UDM, sizeof(layerObjectMergeDownFuncFeature_UDM)))
-				{
-					Log("LayerObject MergeDown Func Finded.");
-					addrJson["CspAddressRVA"]["LayerObject_MergeDown_Func"] = _VA + i;
-					success = true;
-					break;
-				}
-			}
-			if (!success)
-			{
-				LogError( "LayerObject MergeDown Func Not Found!");
-			}
-		}
-	}
-
-	//图层向下合并跳过对话框的修改点（修改为mov eax,4）
-	{
-
-		uint8_t layerObjectMergeDownPatchAddrFeature[] = {
-		0xE8,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-		0x8B,0xD8,0x48,0x8D,0x8D,0xD0,0x06,0x00,0x00,
-		0xE8,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-		0x90,0x48,0x8D,0x8D,0x10,0x07,0x00,0x00,
-		0xE8,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-		0x90,0x48,0x8D,0x8D,0x50,0x07,0x00,0x00,
-		0xE8,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-		0x90,0x48,0x8D,0x8D,0x90,0x07,0x00,0x00,
-		0xE8,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-		0x90,0x48,0x8D,0x8D,0xD0,0x07,0x00,0x00,
-		0xE8,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-		};
-
-		bool success = false;
-		for (uint32_t i = 0; i + sizeof(layerObjectMergeDownPatchAddrFeature) <= _codeMemSize; i++)
-		{
-			if (_MatchFeatureCode(_codeMem + i, layerObjectMergeDownPatchAddrFeature, sizeof(layerObjectMergeDownPatchAddrFeature)))
-			{
-				Log("LayerObject MergeDown Patch Addr Finded.");
-				addrJson["CspAddressRVA"]["LayerObject_MergeDownPatchAddr"] = _VA + i;
-				success = true;
-				break;
-			}
-		}
-		if (!success)
-			LogError( "LayerObject MergeDown Patch Addr Not Found!");
-	}
-
-	//新建图层
-	{
-		//因为搜出来了两个函数，所以选择了这里尝试了向上搜索最近函数，这之间的空间能有一些区分
-		//后面的特征基本和“图层下移一层”是一样的
-		uint8_t layerObjectMergeDownFuncFeature[] = {
-0xC3,0xCC,0xCC,0xCC,0xCC,
-0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x7C,
-0x24,0x18,0x55,0x48,0x8D,0x6C,0x24,0x80,
-0x48,0x81,0xEC,0x80,0x01,0x00,0x00,
-0x48,0x8B,0x05,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-0x48,0x33,0xC4,0x48,0x89,0x45,0x70,0x48,0x8B,0xD9,
-0x48,0x89,0x4C,0x24,0x68,0x48,0x8B,0x01,0x48,0x89,
-0x44,0x24,0x28,0x48,0x8B,0x49,0x08,0x48,0x89,0x4C,
-0x24,0x30,0xBF,0x01,0x00,0x00,0x00,0x48,0x85,0xC9,0x74,0x07
-		};
-		bool success = false;
-		for (uint32_t i = 0; i + sizeof(layerObjectMergeDownFuncFeature) <= _codeMemSize; i++)
-		{
-			if (_MatchFeatureCode(_codeMem + i, layerObjectMergeDownFuncFeature, sizeof(layerObjectMergeDownFuncFeature)))
-			{
-				Log("LayerObject CreateLayer Func Finded.");
-				addrJson["CspAddressRVA"]["LayerObject_CreateLayer_Func"] = _VA + i+5;
-				success = true;
-				break;
-			}
-		}
-		if (!success)
-			LogError( "LayerObject CreateLayer Func Not Found!");
-	}
-	//合并所选图层
-	{
-
-		//使用外部特征
-		uint8_t layerObjectMergeSelectFuncFeature[] = {
-			0xEB,0x23,0x66,0x0F,0x7F,0x75,0xB7,0x48,0x85,0xDB,0x74,0x0F,0xB8,0x01,0x00,0x00,0x00,0xF0,0x0F,0xC1,0x43,0x08,0x48,0x8B,0x5C,0x24,0x28,0x48,0x8D,0x4D,0xB7,0xE8
-		};
-
-
-			//这里是目标函数内部特征(csp)，优动漫有出入，但是外部调用特征是一致的
-			// 		//优动漫内部特征会获取到多个地址
-			// 使用外部调用来获取定位
-//		uint8_t layerObjectMergeSelectFuncFeature[] = {
-//0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x74,0x24,
-//0x18,0x48,0x89,0x7C,0x24,0x20,0x55,0x48,0x8D,
-//0xAC,0x24,0x40,0xFF,0xFF,0xFF,0x48,0x81,0xEC,
-//0xC0,0x01,0x00,0x00,
-//0x48,0x8B,0x05,BYTEWILDCARD, BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
-//0x48,0x33,0xC4,0x48,0x89,0x85,0xB0,0x00,0x00,0x00,
-//0x48,0x8B,0xF9,0x48,0x89,0x4C,0x24,0x68,0x48,0x8B,
-//0x01,0x48,0x89,0x44,0x24,0x28,0x48,0x8B,0x49,0x08,
-//0x48,0x89,0x4C,0x24,0x30,0xBB,0x01,0x00,0x00,0x00,
-//0x48,0x85,0xC9,0x74,0x07
-
-
-//48,89,5C,24,10,48,89,74,24,
-//18,48,89,7C,24,20,55,48,8D,
-//AC,24,40,FF,FF,FF,48,81,EC,
-//C0,01,00,00,
-//48,8B,05,??, ??,??,??,
-//48,33,C4,48,89,85,B0,00,00,00,
-//48,8B,F9,48,89,4C,24,68,48,8B,
-//01,48,89,44,24,28,48,8B,49,08,
-//48,89,4C,24,30,BB,01,00,00,00,
-//48,85,C9,74,07
-		//};
-		bool success = false;
-		for (uint32_t i = 0; i + sizeof(layerObjectMergeSelectFuncFeature) <= _codeMemSize; i++)
-		{
-			if (_MatchFeatureCode(_codeMem + i, layerObjectMergeSelectFuncFeature, sizeof(layerObjectMergeSelectFuncFeature)))
-			{
-				//此代码最后的E8即是调用地址
-				uint32_t off=*(uint32_t*)(_codeMem+i + sizeof(layerObjectMergeSelectFuncFeature));
-
-				Log("LayerObject MergeSelect Func Finded.");
-				addrJson["CspAddressRVA"]["LayerObject_MergeSelect_Func"] = _VA + i+ sizeof(layerObjectMergeSelectFuncFeature)+4+off;
-				success = true;
-				break;
-			}
-		}
-		if (!success)
-			LogError( "LayerObject MergeSelect Func Not Found!");
-	}
+    entries["LayerObject_Base"] = root;
+    entries["LayerObject_CurrentLayer"] = up->current;
+    entries["LayerObject_Parent"] = parent;
+    entries["LayerObject_ChildCount"] = childCount;
+    entries["LayerObject_Group"] = group;
+    entries["LayerObject_SelectThisLayer_Func"] = select;
+    entries["LayerObject_Duplicate_Func"] = duplicate;
+    entries["LayerObject_MoveUp_Func"] = up->label.function.begin;
+    entries["LayerObject_MoveDown_Func"] = down->label.function.begin;
+    entries["LayerObject_MergeSelect_Func"] = mergeSelected;
+    entries["LayerObject_MergeDown_Func"] = merge;
+    entries["LayerObject_MergeLabel"] = mergeLabel->instruction;
+    entries["LayerObject_StringConstruct"] = construct;
+    entries["LayerObject_StringDestroy"] = destruct;
+    entries["LayerObject_LabelResource"] = mergeLabel->resource;
+    entries["LayerObject_LabelLookup"] = mergeLabel->lookup;
+    log << "ApplyEffects: verified native layer tree, selection, duplicate, order, and merge calls.\n";
+    return true;
 }
 

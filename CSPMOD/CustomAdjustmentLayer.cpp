@@ -2,6 +2,7 @@
 
 #include "AddressTable.h"
 #include "CSPMOD.h"
+#include "CSPHelper.h"
 #include "CspData.h"
 #include "CustomAdjustmentPreview.h"
 #include "NativeCanvasCoordinates.h"
@@ -177,6 +178,13 @@ const void* menuItemVtable = nullptr;
 std::array<const void*, NativeCorrectionCommandCount> correctionMenuTokens{};
 std::array<uint32_t, NativeCorrectionCommandCount> correctionMenuCommands{};
 std::array<const void*, 3> menuStatusReturns{};
+std::array<const void*, 3> helperMenuStatusReturns{};
+const void* helpToken = nullptr;
+const void* tutorialToken = nullptr;
+const void* manualToken = nullptr;
+bool helperMenuReady = false;
+bool adjustmentMenuReady = false;
+const void* helperIconReturn = nullptr;
 
 // The prefixed command name is independent of the serialized layer type.
 struct MenuToken
@@ -188,6 +196,14 @@ struct MenuToken
     uint32_t id = 0;
 };
 static_assert(offsetof(MenuToken, once) == 0x18 && offsetof(MenuToken, id) == 0x20);
+MenuToken helperToken{1, "742DEA58-ED6B-4402-BC11-20DFC6D08040", "cspmodhelpermenu"};
+constexpr wchar_t helperTitle[] = L"流畅调色";
+
+bool IsHelperCommand(uint32_t command)
+{
+    return helperMenuReady && command && command == lookupCommand(&helperToken);
+}
+
 struct RegisteredAdjustment
 {
     RegisteredAdjustment(const AdjustmentLayer& adjustment, bool supportsCreation, CreationGate gate)
@@ -1048,6 +1064,8 @@ uint32_t ResolveCommand(RegisteredAdjustment& entry)
 
 RegisteredAdjustment* FindCommand(uint32_t command, bool resolve = false)
 {
+    if (!adjustmentMenuReady)
+        return nullptr;
     if (!command)
         return nullptr;
     const auto entry = std::find_if(std::begin(adjustments), std::end(adjustments), [=](auto& candidate) {
@@ -1061,6 +1079,9 @@ uint32_t GetMenuEventCommand(const void* eventId)
 {
     const auto caller = _ReturnAddress();
     const auto command = originalGetMenuEventCommand(eventId);
+    if (IsHelperCommand(command) &&
+        std::find(helperMenuStatusReturns.begin(), helperMenuStatusReturns.end(), caller) != helperMenuStatusReturns.end())
+        return lookupCommand(tutorialToken);
     if (std::find(menuStatusReturns.begin(), menuStatusReturns.end(), caller) != menuStatusReturns.end())
         if (const auto* entry = FindCommand(command); entry && entry->CanCreate())
             return lookupCommand(commandToken);
@@ -1078,6 +1099,8 @@ bool InvokeAdjustment(const RegisteredAdjustment& entry)
 
 int SendMenuCommand(void* sender, uint32_t command, int mode)
 {
+    if (IsHelperCommand(command))
+        return CSPHelper::QueueMenu();
     if (const auto* entry = FindCommand(command, originalDispatchBinding != nullptr))
         return InvokeAdjustment(*entry);
     return originalMenuSendCommand(sender, command, mode);
@@ -1085,6 +1108,8 @@ int SendMenuCommand(void* sender, uint32_t command, int mode)
 
 int DispatchCommandBinding(void* dispatcher, uint32_t command, int parameter, int mode)
 {
+    if (IsHelperCommand(command))
+        return CSPHelper::QueueMenu();
     if (const auto* entry = FindCommand(command, true))
         return InvokeAdjustment(*entry);
     return originalDispatchBinding(dispatcher, command, parameter, mode);
@@ -1094,6 +1119,9 @@ int GetToolbarCommandStatus(void* view, uint32_t command)
 {
     if (_ReturnAddress() != toolbarStatusReturn)
         return originalToolbarStatus(view, command);
+    constexpr int enabled = 1;
+    if (IsHelperCommand(command))
+        return originalDispatchBinding ? enabled : 0;
     const auto* entry = FindCommand(command, true);
     if (!entry)
         return originalToolbarStatus(view, command);
@@ -1103,13 +1131,13 @@ int GetToolbarCommandStatus(void* view, uint32_t command)
     // dialog, so check temporary input restrictions when invoking the command.
     const bool available = entry->CanCreate() && host && HasLayerForCreation();
     const int nativeStatus = originalToolbarStatus(view, lookupCommand(commandToken));
-    constexpr int enabled = 1;
     return available ? nativeStatus | enabled : nativeStatus & ~enabled;
 }
 
 CatalogRow* FindCorrectionGroupEnd(const CatalogRows& rows)
 {
-    if (!rows.begin || rows.end - rows.begin < static_cast<ptrdiff_t>(NativeCorrectionCommandCount))
+    if (!adjustmentMenuReady || !rows.begin ||
+        rows.end - rows.begin < static_cast<ptrdiff_t>(NativeCorrectionCommandCount))
         return nullptr;
 
     std::array<uint32_t, NativeCorrectionCommandCount> commands{};
@@ -1143,9 +1171,11 @@ struct CatalogLabel
     CatalogLabel() { constructCatalogLabel(storage); }
     ~CatalogLabel() { destroyCatalogLabel(storage); }
 
+    bool SetTitle(const wchar_t* text) { return WriteTitle(storage, text); }
+
     bool SetTitle(const AdjustmentLayer& adjustment)
     {
-        return WriteTitle(storage, adjustment.Title(GetUserDefaultUILanguage()));
+        return SetTitle(adjustment.Title(GetUserDefaultUILanguage()));
     }
 };
 
@@ -1164,9 +1194,22 @@ void EnsureToolbarCommand(uint32_t command, const CatalogLabel& label)
         RegisterToolbarCommand(command, native.depth, native.icon, native.flags, label);
 }
 
+void EnsureHelperToolbarCommand(uint32_t command, const CatalogLabel& label)
+{
+    ToolbarMetadata native{};
+    if (lookupToolbarMetadata && lookupToolbarMetadata(lookupCommand(tutorialToken), &native))
+        RegisterToolbarCommand(command, native.depth, native.icon, native.flags, label);
+}
+
 void RestoreCorrectionToolbarButton(SharedInfo* bar, int index, uint32_t command, int style,
     int color, int option, const void* title, int flag, int update)
 {
+    if (IsHelperCommand(command))
+    {
+        CatalogLabel label;
+        if (label.SetTitle(helperTitle))
+            EnsureHelperToolbarCommand(command, label);
+    }
     if (const auto* entry = FindCommand(command, true))
     {
         ToolbarMetadata existing{};
@@ -1184,6 +1227,14 @@ void WrapToolbarRegistration(void* root, uint32_t command, int depth, uint32_t i
 {
     const auto caller = _ReturnAddress();
     originalWrapToolbarItem(root, command, depth, icon, resource, flags);
+    if (helperMenuReady && caller == helperIconReturn && root == *toolbarRoot &&
+        command == lookupCommand(tutorialToken))
+    {
+        const auto helper = lookupCommand(&helperToken);
+        CatalogLabel label;
+        if (helper && helper != command && label.SetTitle(helperTitle))
+            RegisterToolbarCommand(helper, depth, icon, flags, label);
+    }
     if (caller != nativeIconReturn || root != *toolbarRoot)
         return;
 
@@ -1220,11 +1271,38 @@ void RegisterCatalogCommands(CatalogRows* rows, CatalogRow gradient)
     }
 }
 
+void RegisterHelperCatalog(CatalogRows* rows)
+{
+    if (!helperMenuReady || !rows || !rows->begin || rows->begin == rows->end)
+        return;
+    const auto tutorial = lookupCommand(tutorialToken);
+    const auto helper = lookupCommand(&helperToken);
+    if (!helper || !tutorial || helper == tutorial)
+        return;
+    const auto native = std::find_if(rows->begin, rows->end, [tutorial](const auto& row) {
+        return row.command == tutorial;
+    });
+    if (native == rows->end)
+        return;
+
+    const CatalogRow tutorialRow = *native;
+    CatalogLabel label;
+    if (!label.SetTitle(helperTitle))
+        return;
+    EnsureHelperToolbarCommand(helper, label);
+    if (std::any_of(rows->begin, rows->end, [helper](const auto& row) { return row.command == helper; }))
+        return;
+    catalogAppend(rows, tutorialRow.flags, tutorialRow.depth, tutorialRow.mode, helper, label.storage);
+    SDL_Log("CSP Helper: registered the command in the host catalog.");
+}
+
 void WrapCatalogAppend(CatalogRows* rows, int flags, int depth, int mode, uint32_t command,
     uint32_t resource, SharedInfo* source)
 {
     const auto caller = _ReturnAddress();
     originalCatalogWrapAppend(rows, flags, depth, mode, command, resource, source);
+    if (helperMenuReady && rows == *catalogRoot && command == lookupCommand(tutorialToken))
+        RegisterHelperCatalog(rows);
     if (caller == catalogGradientReturn && rows == *catalogRoot)
     {
         const auto* gradient = FindCorrectionGroupEnd(*rows);
@@ -1239,12 +1317,13 @@ void ReadCommandCatalog(CatalogRows* output)
     const auto host = reinterpret_cast<HWND>(CspData::GetNativeWindowHandle());
     if (rows && rows != output && host && GetWindowThreadProcessId(host, nullptr) == GetCurrentThreadId())
     {
+        RegisterHelperCatalog(rows);
         if (const auto* gradient = FindCorrectionGroupEnd(*rows))
             RegisterCatalogCommands(rows, *gradient);
     }
 
     originalCatalogRead(output);
-    if (output == rows)
+    if (!output || output == rows || !adjustmentMenuReady)
         return;
 
     // On a late attachment the host appends to its indexed catalog. Reorder only
@@ -1267,6 +1346,61 @@ void ReadCommandCatalog(CatalogRows* output)
     }
 }
 
+bool AppendHelperMenu(const void* parent, uint8_t* menu, size_t count)
+{
+    if (!helperMenuReady || count == 0 || count > 256)
+        return false;
+    const auto tutorialId = lookupCommand(tutorialToken);
+    const auto manualId = lookupCommand(manualToken);
+    const auto helpId = lookupCommand(helpToken);
+    if (!tutorialId || !manualId || !helpId)
+        return false;
+    const auto command = lookupCommand(&helperToken);
+    if (!command || command == tutorialId || command == manualId || command == helpId)
+        return false;
+
+    OwnedInfo tutorial;
+    size_t existing = count;
+    bool hasManual = false;
+    for (size_t index = 0; index < count; ++index)
+    {
+        OwnedInfo item;
+        menuGetItem(menu, &item.value, static_cast<int>(index));
+        if (!HasVtable(item.value.object, menuItemVtable))
+            continue;
+        const auto id = menuGetCommand(item.value.object);
+        if (id == tutorialId)
+            std::swap(tutorial.value, item.value);
+        else if (id == manualId)
+            hasManual = true;
+        else if (id == command)
+            existing = index;
+    }
+    if (!tutorial.value.object || (!hasManual && menuGetCommand(parent) != helpId))
+        return false;
+    if (existing < count)
+    {
+        // The checked PWMenu layout stores 16-byte shared references in a
+        // vector. A menu rebuilt from the catalog can already contain our item.
+        auto* items = *reinterpret_cast<SharedInfo**>(menu + 8);
+        if (items && existing + 1 < count)
+            std::rotate(items + existing, items + existing + 1, items + count);
+        return true;
+    }
+
+    constexpr size_t labelField = 0x10;
+    OwnedInfo custom;
+    menuMakeItem(&custom.value, 0, tutorial.value.object + labelField, command);
+    if (!HasVtable(custom.value.object, menuItemVtable) ||
+        !WriteTitle(custom.value.object + labelField, helperTitle))
+        return true;
+    auto transferred = custom.value;
+    custom.value = {};
+    menuAppend(menu, &transferred);
+    SDL_Log("CSP Helper: appended the command to the Help menu.");
+    return true;
+}
+
 SharedInfo* ReadSubmenu(const void* parent, SharedInfo* output)
 {
     auto* result = originalGetSubmenu(parent, output);
@@ -1274,10 +1408,11 @@ SharedInfo* ReadSubmenu(const void* parent, SharedInfo* output)
         !HasVtable(output->object, menuVtable))
         return result;
     const auto count = menuCount(output->object);
-    if (count < correctionMenuTokens.size() || count > correctionMenuTokens.size() + std::size(adjustments))
-        return result;
     const auto host = reinterpret_cast<HWND>(CspData::GetNativeWindowHandle());
     if (!host || GetWindowThreadProcessId(host, nullptr) != GetCurrentThreadId())
+        return result;
+    if (AppendHelperMenu(parent, output->object, count) || !adjustmentMenuReady ||
+        count < correctionMenuTokens.size() || count > correctionMenuTokens.size() + std::size(adjustments))
         return result;
 
     if (!correctionMenuCommands.back())
@@ -1349,11 +1484,26 @@ SharedInfo* ReadSubmenu(const void* parent, SharedInfo* output)
     return result;
 }
 
+bool InstallMenuHooks(void* readSubmenu, void* sendCommand, void* getEventCommand)
+{
+    return (originalGetMenuEventCommand ||
+                CSPMOD::Hook(getEventCommand, reinterpret_cast<void*>(GetMenuEventCommand),
+                    reinterpret_cast<void**>(&originalGetMenuEventCommand), CSPMOD::_HOOKREG_R11)) &&
+        (originalMenuSendCommand ||
+            CSPMOD::Hook(sendCommand, reinterpret_cast<void*>(SendMenuCommand),
+                reinterpret_cast<void**>(&originalMenuSendCommand), CSPMOD::_HOOKREG_R11)) &&
+        (originalGetSubmenu ||
+            CSPMOD::Hook(readSubmenu, reinterpret_cast<void*>(ReadSubmenu),
+                reinterpret_cast<void**>(&originalGetSubmenu), CSPMOD::_HOOKREG_R11));
+}
+
 bool InstallNativeMenu()
 {
     void* readSubmenu = AddressTable::GetAddress("CustomAdjustment_MenuGetSubmenu");
     void* sendCommand = AddressTable::GetAddress("CustomAdjustment_MenuSendCommand");
     void* getEventCommand = AddressTable::GetAddress("CustomAdjustment_MenuGetEventCommand");
+    if (!readSubmenu || !sendCommand || !getEventCommand)
+        return false;
     menuCount = reinterpret_cast<MenuCount>(AddressTable::GetAddress("CustomAdjustment_MenuItemCount"));
     menuGetItem = reinterpret_cast<MenuGetItem>(AddressTable::GetAddress("CustomAdjustment_MenuGetItem"));
     menuGetCommand = reinterpret_cast<MenuGetCommand>(AddressTable::GetAddress("CustomAdjustment_MenuGetCommand"));
@@ -1389,12 +1539,8 @@ bool InstallNativeMenu()
             return false;
     }
 
-    if (!CSPMOD::Hook(getEventCommand, reinterpret_cast<void*>(GetMenuEventCommand),
-            reinterpret_cast<void**>(&originalGetMenuEventCommand), CSPMOD::_HOOKREG_R11) ||
-        !CSPMOD::Hook(sendCommand, reinterpret_cast<void*>(SendMenuCommand),
-            reinterpret_cast<void**>(&originalMenuSendCommand), CSPMOD::_HOOKREG_R11) ||
-        !CSPMOD::Hook(readSubmenu, reinterpret_cast<void*>(ReadSubmenu),
-            reinterpret_cast<void**>(&originalGetSubmenu), CSPMOD::_HOOKREG_R11))
+    adjustmentMenuReady = InstallMenuHooks(readSubmenu, sendCommand, getEventCommand);
+    if (!adjustmentMenuReady)
     {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Custom adjustment: unable to install the native menu.");
         return false;
@@ -1415,7 +1561,7 @@ void InstallCommandBindings()
     if (!commandNamespace || !dispatch || !iconWrapper || !iconRoot || !metadataLookup || !iconAdd || !iconReturn)
         return;
 
-    if (!CSPMOD::Hook(dispatch, reinterpret_cast<void*>(DispatchCommandBinding),
+    if (!originalDispatchBinding && !CSPMOD::Hook(dispatch, reinterpret_cast<void*>(DispatchCommandBinding),
             reinterpret_cast<void**>(&originalDispatchBinding), CSPMOD::_HOOKREG_R11))
     {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Custom adjustment: unable to enable native command bindings.");
@@ -1425,19 +1571,19 @@ void InstallCommandBindings()
     lookupToolbarMetadata = metadataLookup;
     addToolbarItem = iconAdd;
     nativeIconReturn = iconReturn;
-    if (!CSPMOD::Hook(iconWrapper, reinterpret_cast<void*>(WrapToolbarRegistration),
+    if (!originalWrapToolbarItem && !CSPMOD::Hook(iconWrapper, reinterpret_cast<void*>(WrapToolbarRegistration),
             reinterpret_cast<void**>(&originalWrapToolbarItem), CSPMOD::_HOOKREG_R11))
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Custom adjustment: command bar registration deferred until catalog read.");
 
     void* status = AddressTable::GetAddress("CustomAdjustment_BindingToolbarStatus");
     toolbarStatusReturn = AddressTable::GetAddress("CustomAdjustment_BindingToolbarStatusReturn");
-    if (status && toolbarStatusReturn &&
+    if (!originalToolbarStatus && status && toolbarStatusReturn &&
         !CSPMOD::Hook(status, reinterpret_cast<void*>(GetToolbarCommandStatus),
             reinterpret_cast<void**>(&originalToolbarStatus), CSPMOD::_HOOKREG_R11))
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Custom adjustment: unable to enable command bar button status.");
 
     void* restore = AddressTable::GetAddress("CustomAdjustment_BindingToolbarRestore");
-    if (restore && !CSPMOD::Hook(restore, reinterpret_cast<void*>(RestoreCorrectionToolbarButton),
+    if (!originalRestoreToolbarButton && restore && !CSPMOD::Hook(restore, reinterpret_cast<void*>(RestoreCorrectionToolbarButton),
             reinterpret_cast<void**>(&originalRestoreToolbarButton), CSPMOD::_HOOKREG_R11))
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Custom adjustment: unable to prepare saved command bar buttons.");
 }
@@ -1446,6 +1592,8 @@ void InstallCommandCatalog()
 {
     void* read = AddressTable::GetAddress("CustomAdjustment_CatalogRead");
     void* appendWrapper = AddressTable::GetAddress("CustomAdjustment_CatalogWrapAppend");
+    if (!read || !appendWrapper)
+        return;
     catalogRoot = static_cast<CatalogRows* const*>(AddressTable::GetAddress("CustomAdjustment_CatalogRoot"));
     catalogGradientReturn = AddressTable::GetAddress("CustomAdjustment_CatalogGradientReturn");
     catalogAppend = reinterpret_cast<CatalogAppend>(AddressTable::GetAddress("CustomAdjustment_CatalogAppend"));
@@ -1456,16 +1604,90 @@ void InstallCommandCatalog()
         return;
     InstallCommandBindings();
 
-    if (!CSPMOD::Hook(read, reinterpret_cast<void*>(ReadCommandCatalog),
+    if (!originalCatalogRead && !CSPMOD::Hook(read, reinterpret_cast<void*>(ReadCommandCatalog),
             reinterpret_cast<void**>(&originalCatalogRead), CSPMOD::_HOOKREG_R11))
     {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Custom adjustment: unable to extend the menu command lists.");
         return;
     }
-    if (!CSPMOD::Hook(appendWrapper, reinterpret_cast<void*>(WrapCatalogAppend),
+    if (!originalCatalogWrapAppend && !CSPMOD::Hook(appendWrapper, reinterpret_cast<void*>(WrapCatalogAppend),
             reinterpret_cast<void**>(&originalCatalogWrapAppend), CSPMOD::_HOOKREG_R11))
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Custom adjustment: command registration deferred until the first list read.");
 }
+}
+
+void InstallHelperCommand()
+{
+    auto* readSubmenu = AddressTable::GetAddress("CSPHelper_GetSubmenu");
+    auto* send = AddressTable::GetAddress("CSPHelper_SendCommand");
+    auto* getEvent = AddressTable::GetAddress("CSPHelper_EventCommand");
+    helpToken = AddressTable::GetAddress("CSPHelper_HelpToken");
+    tutorialToken = AddressTable::GetAddress("CSPHelper_TutorialToken");
+    manualToken = AddressTable::GetAddress("CSPHelper_ManualToken");
+    lookupCommand = reinterpret_cast<Lookup>(AddressTable::GetAddress("CSPHelper_CommandLookup"));
+    menuCount = reinterpret_cast<MenuCount>(AddressTable::GetAddress("CSPHelper_MenuCount"));
+    menuGetItem = reinterpret_cast<MenuGetItem>(AddressTable::GetAddress("CSPHelper_MenuItem"));
+    menuGetCommand = reinterpret_cast<MenuGetCommand>(AddressTable::GetAddress("CSPHelper_MenuCommand"));
+    menuMakeItem = reinterpret_cast<MenuMakeItem>(AddressTable::GetAddress("CSPHelper_MakeItem"));
+    menuAppend = reinterpret_cast<MenuAppend>(AddressTable::GetAddress("CSPHelper_AppendItem"));
+    menuResizeLabel = reinterpret_cast<MenuResizeLabel>(AddressTable::GetAddress("CSPHelper_ResizeLabel"));
+    menuVtable = AddressTable::GetAddress("CSPHelper_MenuVtable");
+    menuItemVtable = AddressTable::GetAddress("CSPHelper_MenuItemVtable");
+    if (!readSubmenu || !send || !getEvent || !helpToken || !tutorialToken || !manualToken || !lookupCommand ||
+        !menuCount || !menuGetItem || !menuGetCommand || !menuMakeItem || !menuAppend || !menuResizeLabel ||
+        !menuVtable || !menuItemVtable)
+        return;
+
+    for (size_t i = 0; i < helperMenuStatusReturns.size(); ++i)
+        helperMenuStatusReturns[i] = AddressTable::GetAddress(("CSPHelper_MenuStatusReturn_" + std::to_string(i)).c_str());
+    helperMenuReady = InstallMenuHooks(readSubmenu, send, getEvent);
+    if (!helperMenuReady)
+    {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "CSP Helper: unable to install the Help menu hooks.");
+        return;
+    }
+    SDL_Log("CSP Helper: installed the Help menu command.");
+
+    auto* read = AddressTable::GetAddress("CSPHelper_CatalogRead");
+    auto* wrap = AddressTable::GetAddress("CSPHelper_CatalogWrapAppend");
+    auto* dispatch = AddressTable::GetAddress("CSPHelper_BindingDispatch");
+    auto* registerIcon = AddressTable::GetAddress("CSPHelper_IconWrapper");
+    catalogRoot = static_cast<CatalogRows* const*>(AddressTable::GetAddress("CSPHelper_CatalogRoot"));
+    catalogAppend = reinterpret_cast<CatalogAppend>(AddressTable::GetAddress("CSPHelper_CatalogAppend"));
+    constructCatalogLabel = reinterpret_cast<ConstructLabel>(AddressTable::GetAddress("CSPHelper_LabelConstruct"));
+    destroyCatalogLabel = reinterpret_cast<DestroyLabel>(AddressTable::GetAddress("CSPHelper_LabelDestroy"));
+    toolbarRoot = static_cast<void* const*>(AddressTable::GetAddress("CSPHelper_IconRoot"));
+    lookupToolbarMetadata = reinterpret_cast<LookupToolbarMetadata>(AddressTable::GetAddress("CSPHelper_IconMetadata"));
+    addToolbarItem = reinterpret_cast<AddToolbarItem>(AddressTable::GetAddress("CSPHelper_IconAdd"));
+    helperIconReturn = AddressTable::GetAddress("CSPHelper_IconReturn");
+    if (!read || !wrap || !dispatch || !registerIcon || !catalogRoot || !catalogAppend ||
+        !constructCatalogLabel || !destroyCatalogLabel || !toolbarRoot || !lookupToolbarMetadata ||
+        !addToolbarItem || !helperIconReturn)
+        return;
+
+    if (!CSPMOD::Hook(dispatch, reinterpret_cast<void*>(DispatchCommandBinding),
+            reinterpret_cast<void**>(&originalDispatchBinding), CSPMOD::_HOOKREG_R11) ||
+        !CSPMOD::Hook(registerIcon, reinterpret_cast<void*>(WrapToolbarRegistration),
+            reinterpret_cast<void**>(&originalWrapToolbarItem), CSPMOD::_HOOKREG_R11) ||
+        !CSPMOD::Hook(read, reinterpret_cast<void*>(ReadCommandCatalog),
+            reinterpret_cast<void**>(&originalCatalogRead), CSPMOD::_HOOKREG_R11) ||
+        !CSPMOD::Hook(wrap, reinterpret_cast<void*>(WrapCatalogAppend),
+            reinterpret_cast<void**>(&originalCatalogWrapAppend), CSPMOD::_HOOKREG_R11))
+    {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "CSP Helper: incomplete command bar hooks.");
+        return;
+    }
+    SDL_Log("CSP Helper: installed the catalog and native tutorial icon hooks.");
+    auto* status = AddressTable::GetAddress("CSPHelper_ToolbarStatus");
+    toolbarStatusReturn = AddressTable::GetAddress("CSPHelper_ToolbarStatusReturn");
+    if (status && toolbarStatusReturn &&
+        !CSPMOD::Hook(status, reinterpret_cast<void*>(GetToolbarCommandStatus),
+            reinterpret_cast<void**>(&originalToolbarStatus), CSPMOD::_HOOKREG_R11))
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "CSP Helper: unable to install the command bar status hook.");
+    auto* restore = AddressTable::GetAddress("CSPHelper_ToolbarRestore");
+    if (restore && !CSPMOD::Hook(restore, reinterpret_cast<void*>(RestoreCorrectionToolbarButton),
+            reinterpret_cast<void**>(&originalRestoreToolbarButton), CSPMOD::_HOOKREG_R11))
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "CSP Helper: unable to install the saved command bar button hook.");
 }
 
 void BindPreviewCheckbox(ui::Window& dialog, const SetPreviewEnabled& setEnabled)
@@ -1547,19 +1769,26 @@ void Register(const AdjustmentLayer& adjustment, bool supportsCreation, Creation
     adjustments.emplace_back(adjustment, supportsCreation, gate);
 }
 
+bool SupportsCreation(uint32_t type)
+{
+    const auto* entry = FindRegistration(type);
+    return entry && entry->supportsCreation && originalFactory && originalQueryType && adjustmentMenuReady;
+}
+
 void Install()
 {
-    if (adjustments.empty() || !ValidateRegistry())
+    void* factory = AddressTable::GetAddress("CustomAdjustment_Factory");
+    const auto adjustmentLookup = reinterpret_cast<Lookup>(AddressTable::GetAddress("CustomAdjustment_CommandLookup"));
+    if (adjustments.empty() || !factory || !adjustmentLookup || !ValidateRegistry())
         return;
     if (const auto* commandNamespace = static_cast<const char*>(
             AddressTable::GetAddress("CustomAdjustment_BindingNamespace")))
         for (auto& entry : adjustments)
             entry.token.nameSpace = commandNamespace;
-    void* factory = AddressTable::GetAddress("CustomAdjustment_Factory");
     expectedVtable = AddressTable::GetAddress("CustomAdjustment_InfoVtable");
     createReturn = AddressTable::GetAddress("CustomAdjustment_CreateReturn");
     commandToken = AddressTable::GetAddress("CustomAdjustment_CommandToken");
-    lookupCommand = reinterpret_cast<Lookup>(AddressTable::GetAddress("CustomAdjustment_CommandLookup"));
+    lookupCommand = adjustmentLookup;
     dispatchCommand = reinterpret_cast<Dispatch>(AddressTable::GetAddress("CustomAdjustment_CommandDispatch"));
     dispatchUndo = reinterpret_cast<Dispatch>(AddressTable::GetAddress("CustomAdjustment_UndoDispatch"));
     undoToken = AddressTable::GetAddress("CustomAdjustment_UndoToken");
@@ -1608,7 +1837,11 @@ void Install()
             reinterpret_cast<void**>(&originalQueryType), CSPMOD::_HOOKREG_R11))
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Custom adjustment: unable to install thumbnail editing.");
     if (InstallNativeMenu())
+    {
+        if (originalQueryType)
+            SDL_Log("Custom adjustment: installed the layer factory, thumbnail editing and native menu.");
         InstallCommandCatalog();
+    }
 }
 
 }

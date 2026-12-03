@@ -20,17 +20,18 @@ private:
 	void PushPaintColorAddr();
 #endif
     void PushTimeLapseExportAddr();
-    void PushLayerObjectAddr();
     void PushCustomFilterAddr();
     void PushTimerPointAddr();
     void PushUDMPluginUnlockAddr();
     void _PushHsvAddr();
     void _PushColorBalanceAddr();
-    void _PushToneCurveAddr();
 
     void Log(const char* format, ...);
     void LogError(const char* format, ...);
     static bool _MatchFeatureCode(const uint8_t* code, const uint8_t* feature, size_t size);
+    size_t FindUnique(const uint8_t* feature, size_t size) const;
+    template<size_t Size>
+    size_t FindUnique(const uint8_t (&feature)[Size]) const { return FindUnique(feature, Size); }
 
     uint32_t _VA = 0;
     const uint8_t* _codeMem = nullptr;

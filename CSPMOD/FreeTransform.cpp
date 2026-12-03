@@ -48,6 +48,7 @@ struct SharedCanvas
 using BeginFunc = unsigned(*)(void*, int, void*);
 using EndFunc = void(*)(void*, void*, void*, int);
 using DragFunc = void(*)(void*, const void*);
+using ReleaseFunc = int(*)(void*, const void*);
 using CanvasRefreshFunc = void(*)(SharedCanvas*, const Rect*);
 using TransformFunc = int(*)(SharedImage*, SharedImage*, const Rect*, const double*, const Rect*, int, int);
 using RotatedRasterFunc = void(*)(void*, SharedImage*, SharedImage*, uint64_t, uint64_t,
@@ -64,6 +65,10 @@ BeginFunc originalBegin = nullptr;
 EndFunc originalEnd = nullptr;
 DragFunc originalDrag = nullptr;
 DragFunc originalDerivedDrag = nullptr;
+ReleaseFunc originalRelease = nullptr;
+ReleaseFunc originalDerivedRelease = nullptr;
+const void* nativeReleaseEntry = nullptr;
+const void* nativeDerivedReleaseEntry = nullptr;
 DragFunc originalMove = nullptr;
 DragFunc originalDerivedMove = nullptr;
 CanvasRefreshFunc refreshCanvas = nullptr;
@@ -92,11 +97,28 @@ std::atomic<bool> installed{false};
 std::atomic<bool> beginPending{false};
 std::atomic<const void*> activeSession{nullptr};
 std::atomic<bool> freeDragMode{false};
+bool nativePreview = false;
+// Odd values identify active native drags. Each new drag gets a new value.
+std::atomic<uint64_t> nativeDragState{0};
+
+void SetNativeDragActive(bool active)
+{
+    auto state = nativeDragState.load();
+    while (static_cast<bool>(state & 1) != active && !nativeDragState.compare_exchange_weak(state, state + 1))
+    {
+    }
+}
+
+bool NativeDragActive(uint64_t state)
+{
+    return (state & 1) && nativeDragState.load() == state;
+}
 
 struct DragRefresh
 {
     Rect dirty{};
     std::chrono::steady_clock::time_point next{};
+    uint64_t nativeDrag = 0;
     bool refreshing = false;
 };
 
@@ -380,11 +402,16 @@ const void* GetSession(int* currentMode = nullptr)
     return session;
 }
 
+bool ValidDirtyRegion(const Rect& rect)
+{
+    return rect.left >= -maxCoordinate && rect.top >= -maxCoordinate &&
+        rect.right <= maxCoordinate && rect.bottom <= maxCoordinate &&
+        rect.left < rect.right && rect.top < rect.bottom;
+}
+
 bool ValidRect(const Rect& rect, int64_t minimumPixels = 1)
 {
-    if (rect.left < -maxCoordinate || rect.top < -maxCoordinate ||
-        rect.right > maxCoordinate || rect.bottom > maxCoordinate ||
-        rect.right <= rect.left || rect.bottom <= rect.top)
+    if (!ValidDirtyRegion(rect))
         return false;
 
     const int64_t area = static_cast<int64_t>(rect.Width()) * rect.Height();
@@ -753,6 +780,7 @@ Compute& PreviewDevice()
 struct Preview
 {
     const void* session = nullptr;
+    uint64_t nativeDrag = 0;
     SamplingMeasurement* measurement = nullptr;
     Rect output{};
     void* nativeContext = nullptr;
@@ -817,6 +845,7 @@ bool TryBlit(void* state, void* destination, int x, int y, int width, int height
     const double* matrix, bool bilinear)
 {
     if (!enabled || !preview || preview->session != activeSession.load() ||
+        (nativePreview && !NativeDragActive(preview->nativeDrag)) ||
         !destination || !state || !matrix || width <= 0 || height <= 0 ||
         width > maxDimension || height > maxDimension || x < -maxCoordinate || x > maxCoordinate ||
         y < -maxCoordinate || y > maxCoordinate)
@@ -877,7 +906,8 @@ bool TryBlit(void* state, void* destination, int x, int y, int width, int height
         return false;
     if (frame.nativeContext != state || frame.bilinear != bilinear ||
         frame.colorSize != colorSize || !Contains(frame.output, tile) ||
-        !enabled || frame.session != activeSession.load())
+        !enabled || frame.session != activeSession.load() ||
+        (nativePreview && !NativeDragActive(frame.nativeDrag)))
         return fail(PreviewFailure::OutputMismatch);
 
     for (int row = 0; row < height; ++row)
@@ -906,6 +936,13 @@ bool TryBlit(void* state, void* destination, int x, int y, int width, int height
 
 unsigned BeginHook(void* canvas, int mode, void* event)
 {
+    if (nativePreview && installed)
+    {
+        SetNativeDragActive(false);
+        FinishPreviewMeasurement();
+        activeSession.store(nullptr);
+        beginPending.store(false);
+    }
     const unsigned result = originalBegin(canvas, mode, event);
     if (installed && result)
     {
@@ -914,7 +951,7 @@ unsigned BeginHook(void* canvas, int mode, void* event)
         beginPending.store(!session);
         activeSession.store(session);
         freeDragMode.store(false);
-        if (enabled && mode == 4)
+        if (enabled && (mode == 4 || (nativePreview && mode >= 1 && mode <= 3)))
             PreviewDevice().Available();
     }
     return result;
@@ -922,11 +959,34 @@ unsigned BeginHook(void* canvas, int mode, void* event)
 
 void EndHook(void* document, void* canvas, void* data, int cancel)
 {
+    if (nativePreview)
+        SetNativeDragActive(false);
     FinishPreviewMeasurement();
     activeSession.store(nullptr);
     beginPending.store(false);
     freeDragMode.store(false);
     originalEnd(document, canvas, data, cancel);
+}
+
+void RefreshDirtyRegion(const void* session, SharedCanvas canvas, const Rect& dirty, PreviewClock::time_point now)
+{
+    auto& pending = dragRefresh.dirty;
+    pending = pending.left == pending.right ? dirty :
+        Rect{(std::min)(pending.left, dirty.left), (std::min)(pending.top, dirty.top),
+             (std::max)(pending.right, dirty.right), (std::max)(pending.bottom, dirty.bottom)};
+    if (now < dragRefresh.next)
+        return;
+
+    const auto region = pending;
+    pending = {};
+    dragRefresh.next = now + dragRefreshInterval;
+    dragRefresh.refreshing = true;
+    // The release path takes a by-value native shared pointer and consumes its reference.
+    InterlockedIncrement(reinterpret_cast<volatile LONG*>(canvas.control + 8));
+    refreshCanvas(&canvas, &region);
+    dragRefresh.refreshing = false;
+    if (previewLogPath[0])
+        CountPreview(session, &PreviewCounts::refreshes, 1, PreviewClock::now() - now);
 }
 
 void RequestDragRefresh(const void* session, void* manipulator, const void* event, bool move,
@@ -967,17 +1027,11 @@ void RequestDragRefresh(const void* session, void* manipulator, const void* even
     if (!isFree && !moving && !rotating && !scaling)
         return;
     const auto dirty = Read<Rect>(event, move ? 0x30 : 0x70);
-    if (dirty.left < -maxCoordinate || dirty.top < -maxCoordinate ||
-        dirty.right > maxCoordinate || dirty.bottom > maxCoordinate ||
-        dirty.left >= dirty.right || dirty.top >= dirty.bottom)
+    if (!ValidDirtyRegion(dirty))
         return;
     auto canvas = Read<SharedCanvas>(event);
     if (!canvas.canvas || !canvas.control)
         return;
-    auto& pending = dragRefresh.dirty;
-    pending = pending.left == pending.right ? dirty :
-        Rect{(std::min)(pending.left, dirty.left), (std::min)(pending.top, dirty.top),
-             (std::max)(pending.right, dirty.right), (std::max)(pending.bottom, dirty.bottom)};
     const auto now = std::chrono::steady_clock::now();
     if (previewLogPath[0] && held)
     {
@@ -985,19 +1039,7 @@ void RequestDragRefresh(const void* session, void* manipulator, const void* even
             handle, now);
         MeasureInput(session, inputTime, dirty);
     }
-    if (now < dragRefresh.next)
-        return;
-
-    const auto region = pending;
-    pending = {};
-    dragRefresh.next = now + dragRefreshInterval;
-    dragRefresh.refreshing = true;
-    // The release path takes a by-value native shared pointer and consumes its reference.
-    InterlockedIncrement(reinterpret_cast<volatile LONG*>(canvas.control + 8));
-    refreshCanvas(&canvas, &region);
-    dragRefresh.refreshing = false;
-    if (previewLogPath[0])
-        CountPreview(session, &PreviewCounts::refreshes, 1, PreviewClock::now() - now);
+    RefreshDirtyRegion(session, canvas, dirty, now);
 }
 
 void CallDrag(DragFunc original, void* manipulator, const void* event, bool move, bool derived)
@@ -1036,6 +1078,95 @@ void DerivedMoveHook(void* manipulator, const void* event)
     CallDrag(originalDerivedMove, manipulator, event, true, true);
 }
 
+void CallNativeDrag(DragFunc original, void* manipulator, const void* event, bool move, bool derived)
+{
+    if (derivedDragDepth || dragRefresh.refreshing)
+    {
+        original(manipulator, event);
+        return;
+    }
+    const auto handle = !move && event ? Read<int>(event, 0x30) : 0;
+    const auto* vtable = Read<const void* const*>(manipulator);
+    const auto release = vtable[FreeTransform::nativeReleaseSlot];
+    const bool dragging = enabled && event && Read<int>(event, move ? 0x28 : 0x68) == 0 &&
+        (move || (handle >= 4 && handle <= 12)) &&
+        (release == nativeReleaseEntry || release == nativeDerivedReleaseEntry);
+    int mode = 0;
+    const auto current = dragging ? GetSession(&mode) : nullptr;
+    auto session = activeSession.load();
+    if (!session && current && beginPending.exchange(false))
+    {
+        session = current;
+        activeSession.store(session);
+    }
+    const bool eligible = current && current == session && mode >= 1 && mode <= 4;
+    SetNativeDragActive(eligible);
+    const auto state = nativeDragState.load();
+    const bool measure = eligible && previewLogPath[0];
+    const auto start = measure ? PreviewClock::now() : PreviewClock::time_point{};
+    if (measure)
+        StartPreviewMeasurement(session, move ? "move" : (handle == 4 ? "rotate" : "transform"), handle, start);
+    else if (!eligible)
+        FinishPreviewMeasurement();
+    // The derived callback calls the base one before finishing layer and dirty-area updates.
+    if (derived)
+        ++derivedDragDepth;
+    original(manipulator, event);
+    if (derived)
+        --derivedDragDepth;
+    if (!eligible || !enabled || !NativeDragActive(state) || session != activeSession.load() || session != GetSession())
+        return;
+
+    const auto dirty = Read<Rect>(event, move ? 0x30 : 0x70);
+    const auto now = PreviewClock::now();
+    const bool valid = ValidDirtyRegion(dirty);
+    if (measure)
+        MeasureInput(session, now - start, valid ? dirty : Rect{});
+    const auto canvas = Read<SharedCanvas>(event);
+    if (!valid || !canvas.canvas || !canvas.control)
+        return;
+    if (dragRefresh.nativeDrag != state)
+    {
+        dragRefresh = {};
+        dragRefresh.nativeDrag = state;
+    }
+    RefreshDirtyRegion(session, canvas, dirty, now);
+}
+
+void NativeDragHook(void* manipulator, const void* event)
+{
+    CallNativeDrag(originalDrag, manipulator, event, false, false);
+}
+
+void NativeDerivedDragHook(void* manipulator, const void* event)
+{
+    CallNativeDrag(originalDerivedDrag, manipulator, event, false, true);
+}
+
+void NativeMoveHook(void* manipulator, const void* event)
+{
+    CallNativeDrag(originalMove, manipulator, event, true, false);
+}
+
+void NativeDerivedMoveHook(void* manipulator, const void* event)
+{
+    CallNativeDrag(originalDerivedMove, manipulator, event, true, true);
+}
+
+int NativeReleaseHook(void* manipulator, const void* event)
+{
+    SetNativeDragActive(false);
+    FinishPreviewMeasurement();
+    return originalRelease(manipulator, event);
+}
+
+int NativeDerivedReleaseHook(void* manipulator, const void* event)
+{
+    SetNativeDragActive(false);
+    FinishPreviewMeasurement();
+    return originalDerivedRelease(manipulator, event);
+}
+
 int TransformHook(SharedImage* destination, SharedImage* source, const Rect* sourceClip,
     const double* quad, const Rect* outputClip, int quality, int flags)
 {
@@ -1051,11 +1182,16 @@ int TransformHook(SharedImage* destination, SharedImage* source, const Rect* sou
     if (fromQuad)
         CountPreview(session, &PreviewCounts::quadCalls);
     int mode = 0;
+    const auto dragState = nativePreview ? nativeDragState.load() : 0;
     // GPU preview supports the native nearest and bilinear modes at full resolution.
     if (enabled && session && fromQuad && flags == 0 && (quality == 0 || quality == 1) &&
         destination && source && destination->image != source->image && quad && outputClip &&
-        session == GetSession(&mode) && (mode == 4 || freeDragMode.load()))
+        session == GetSession(&mode) && (nativePreview ?
+            (mode >= 1 && mode <= 4 && NativeDragActive(dragState)) : (mode == 4 || freeDragMode.load())))
+    {
         frame.session = session;
+        frame.nativeDrag = dragState;
+    }
 
     if (measure && frame.session)
         CountPreview(session, &PreviewCounts::eligibleCalls);
@@ -1129,25 +1265,38 @@ void FreeTransform::Install()
     if (!logPathLength || logPathLength >= _countof(previewLogPath))
         previewLogPath[0] = L'\0';
 
+    nativePreview = UsesNativePreview(AddressTable::GetCSPVersion());
     const char* features[] = {Begin, End, Drag, DerivedDrag, Move, DerivedMove, CanvasRefresh,
         Wrapper, QuadCall, Nearest, Bilinear, ToolSlot,
-        ToolModeInstruction, ToolSessionInstruction, ManipulatorModeInstruction, SelectTile, Alpha, Color, AlphaPitch,
+        ToolModeInstruction, ToolSessionInstruction, SelectTile, Alpha, Color, AlphaPitch,
         ColorPitch, AlphaBytes, ColorBytes, TileWidth, TileHeight};
-    for (const auto* key : features)
-    {
+    const char* native[] = {Release, DerivedRelease};
+    const auto available = [](const char* key) {
         if (!AddressTable::GetAddress(key))
         {
             SDL_Log("Free Transform GPU preview disabled: %s unavailable.", key);
-            return;
+            return false;
         }
-    }
-
+        return true;
+    };
+    if (!std::all_of(std::begin(features), std::end(features), available) ||
+        !(nativePreview ? std::all_of(std::begin(native), std::end(native), available) :
+            available(ManipulatorModeInstruction)))
+        return;
     quadReturn = static_cast<const uint8_t*>(AddressTable::GetAddress(QuadCall)) + 5;
     toolSlot = static_cast<const uint8_t*>(AddressTable::GetAddress(ToolSlot));
     modeOffset = Read<uint32_t>(AddressTable::GetAddress(ToolModeInstruction), 9);
-    manipulatorModeOffset = Read<uint32_t>(AddressTable::GetAddress(ManipulatorModeInstruction), 2);
     sessionOffset = Read<uint32_t>(AddressTable::GetAddress(ToolSessionInstruction), 19);
     refreshCanvas = reinterpret_cast<CanvasRefreshFunc>(AddressTable::GetAddress(CanvasRefresh));
+    if (nativePreview)
+    {
+        nativeReleaseEntry = AddressTable::GetAddress(Release);
+        nativeDerivedReleaseEntry = AddressTable::GetAddress(DerivedRelease);
+    }
+    else
+    {
+        manipulatorModeOffset = Read<uint32_t>(AddressTable::GetAddress(ManipulatorModeInstruction), 2);
+    }
     selectTile = reinterpret_cast<SelectTileFunc>(AddressTable::GetAddress(SelectTile));
     alphaPixels = reinterpret_cast<PixelFunc>(AddressTable::GetAddress(Alpha));
     colorPixels = reinterpret_cast<PixelFunc>(AddressTable::GetAddress(Color));
@@ -1166,15 +1315,20 @@ void FreeTransform::Install()
         return false;
     };
     installed = hook(End, EndHook, originalEnd) &&
-        hook(Drag, DragHook, originalDrag) &&
-        hook(DerivedDrag, DerivedDragHook, originalDerivedDrag) &&
-        hook(Move, MoveHook, originalMove) &&
-        hook(DerivedMove, DerivedMoveHook, originalDerivedMove) &&
+        (nativePreview ? (hook(Drag, NativeDragHook, originalDrag) &&
+            hook(DerivedDrag, NativeDerivedDragHook, originalDerivedDrag) &&
+            hook(Move, NativeMoveHook, originalMove) && hook(DerivedMove, NativeDerivedMoveHook, originalDerivedMove) &&
+            hook(Release, NativeReleaseHook, originalRelease) &&
+            hook(DerivedRelease, NativeDerivedReleaseHook, originalDerivedRelease)) :
+            (hook(Drag, DragHook, originalDrag) && hook(DerivedDrag, DerivedDragHook, originalDerivedDrag) &&
+                hook(Move, MoveHook, originalMove) && hook(DerivedMove, DerivedMoveHook, originalDerivedMove))) &&
         hook(Wrapper, TransformHook, originalTransform) &&
         hook(Nearest, NearestHook, originalNearest) &&
         hook(Bilinear, LinearHook, originalLinear) &&
         hook(Begin, BeginHook, originalBegin);
-    if (installed && previewLogPath[0])
+    if (installed && nativePreview)
+        SDL_Log("Free Transform GPU preview: installed with canvas refresh after drag and move.");
+    if (installed && !nativePreview && previewLogPath[0])
     {
         const auto axis = AddressTable::GetAddress(AxisRaster);
         const auto rotated = AddressTable::GetAddress(RotatedRaster);
@@ -1190,10 +1344,13 @@ void FreeTransform::Install()
 
 bool FreeTransform::Available()
 {
-    return installed;
+    // Installation runs under DllMain. Probe the device from the UI or the first transform.
+    return installed && (!nativePreview || PreviewDevice().Available());
 }
 
 void FreeTransform::SetEnabled(bool value)
 {
     enabled = installed && value;
+    if (nativePreview && !enabled)
+        SetNativeDragActive(false);
 }

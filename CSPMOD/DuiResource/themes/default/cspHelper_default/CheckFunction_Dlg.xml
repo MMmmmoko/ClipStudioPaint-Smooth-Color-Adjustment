@@ -11,6 +11,7 @@
 	
 	<Class name="CF_ItemLable" max_width="320" valign="center" height="36" text_align="left,vcenter" halign="left" normal_text_color="#CSPColor_Content" font="system_14"/>
 	<Class name="CF_SupportedIcon" margin="27,0,27,0" valign="center" halign="center" width="30" height="30"  bkimage="file='check_green.svg' dest='3,3,27,27'" visible="false"/>
+	<Class name="CF_LockedIcon" margin="27,0,27,0" valign="center" halign="center" width="30" height="30" visible="false"/>
 	<Class name="CF_Checkbox_light"  valign="center" halign="center" height="30" width="96"
 		   normal_image="file='CheckBox_24px.png' dest='36,6,60,30' source='0,24,24,48'"
 		   hot_image="file='CheckBox_24px.png' dest='36,6,60,30' source='48,24,72,48'"
@@ -129,6 +130,36 @@
 				<Control class="CF_SupportedIcon" name="supportedIcon_hideNavigatorViewIndicator"/>
 				<CheckBox class="CF_Checkbox_dark" name="checkBox_hideNavigatorViewIndicator"/>
 			</HBox>
+			<VBox name="row_colorWheel" height="auto" visible="false">
+				<Control class="CF_Separator"/>
+				<HBox height="auto">
+					<Label class="CF_ItemLable" text_id="STRID_CHECKFUNCTIONS_COLORWHEEL"/>
+					<Control/>
+					<Control class="CF_SupportedIcon" name="supportedIcon_colorWheel"/>
+					<FeatureLockIcon class="CF_LockedIcon" name="lockedIcon_colorWheel"/>
+					<Control width="96"/>
+				</HBox>
+			</VBox>
+			<VBox name="row_okHueSat" height="auto" visible="false">
+				<Control class="CF_Separator"/>
+				<HBox height="auto">
+					<Label class="CF_ItemLable" text_id="STRID_OKHUESAT_NEW" word_wrap="true"/>
+					<Control/>
+					<Control class="CF_SupportedIcon" name="supportedIcon_okHueSat"/>
+					<FeatureLockIcon class="CF_LockedIcon" name="lockedIcon_okHueSat"/>
+					<Control width="96"/>
+				</HBox>
+			</VBox>
+			<VBox name="row_okCurves" height="auto" visible="false">
+				<Control class="CF_Separator"/>
+				<HBox height="auto">
+					<Label class="CF_ItemLable" text_id="STRID_OKCURVES_NEW" word_wrap="true"/>
+					<Control/>
+					<Control class="CF_SupportedIcon" name="supportedIcon_okCurves"/>
+					<FeatureLockIcon class="CF_LockedIcon" name="lockedIcon_okCurves"/>
+					<Control width="96"/>
+				</HBox>
+			</VBox>
 		</VBox>
 		
 		<!--提示标签-->

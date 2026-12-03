@@ -4,14 +4,10 @@ class CSPHelper
 {
 public:
 
-	static void Init();
-
-
-	static void OnClickEntrance();
-	static inline void(*orig_OnClickEntrance)() = nullptr;
-
-
-
+    static void Init();
+    static bool QueueMenu();
+    static void OnClickEntrance();
+    static inline void (*orig_OnClickEntrance)() = nullptr;
 
 #ifdef CSPMOD_PRIVATE
 	static void LoadLicenseAtStartup();

@@ -1,4 +1,5 @@
 #include"AddressGenerator.h"
+#include <cstring>
 
 
 void AddressGenerator::PushCustomFilterAddr()
@@ -32,6 +33,39 @@ void AddressGenerator::PushCustomFilterAddr()
 				addrJson["CspAddressRVA"]["CSPCustomFilter_WindowPosToCanvasPos_Func"] = _VA + i + 10 + 10 + 10 + 7 +  5 + off;
 				success = true;
 				break;
+			}
+		}
+		if (!success)
+		{
+			// The caller still retains the view and stores X/Y at +0x2A0/+0x2A8.
+			// The compiler now loads Y before X and uses an integer register for X.
+			constexpr uint8_t caller[] = {
+				0x66,0x0F,0x73,0xD8,0x08,0x66,0x48,0x0F,0x7E,0xC0,
+				0x48,0x85,0xC0,0x74,0x04,0xF0,0xFF,0x40,0x08,
+				0x4C,0x8D,0x45,BYTEWILDCARD,0x48,0x8D,0x55,BYTEWILDCARD,0x48,0x8D,0x4D,BYTEWILDCARD,
+				0xE8,BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,BYTEWILDCARD,
+				0xF2,0x0F,0x10,0x40,0x08,0x48,0x8B,0x00,0x48,0x89,0x83,0xA0,0x02,0x00,0x00,
+				0xF2,0x0F,0x11,0x83,0xA8,0x02,0x00,0x00
+			};
+			constexpr uint8_t converterArgs[] = {
+				0x49,0x8B,0xD8,0x4C,0x8B,0xF2,0x48,0x8B,0xF9,0x48,0x89,0x55,BYTEWILDCARD,
+				0xF2,0x41,0x0F,0x10,0x30,0xF2,0x41,0x0F,0x10,0x78,0x08,0x48,0x8B,0x02
+			};
+			constexpr int64_t callOffset = 31;
+			constexpr size_t argsOffset = 0x30;
+			const auto site = FindUnique(caller);
+			if (site != _codeMemSize)
+			{
+				int32_t displacement = 0;
+				std::memcpy(&displacement, _codeMem + site + callOffset + 1, sizeof(displacement));
+				const auto target = static_cast<int64_t>(site) + callOffset + 5 + displacement;
+				if (target >= 0 && static_cast<uint64_t>(target) + argsOffset + sizeof(converterArgs) <= _codeMemSize &&
+					_MatchFeatureCode(_codeMem + target + argsOffset, converterArgs, sizeof(converterArgs)))
+				{
+					addrJson["CspAddressRVA"]["CSPCustomFilter_WindowPosToCanvasPos_Func"] = _VA + static_cast<uint32_t>(target);
+					Log("Located the native window-to-canvas conversion");
+					success = true;
+				}
 			}
 		}
 		if (!success)

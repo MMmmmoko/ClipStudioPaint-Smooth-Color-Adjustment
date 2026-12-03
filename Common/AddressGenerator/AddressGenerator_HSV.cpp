@@ -28,8 +28,26 @@ void AddressGenerator::_PushHsvAddr()
             break;
         }
     }
-	if(!success)
-		LogError("HSV Skip Addr Not Found!");
+    if (!success)
+    {
+        // The six-byte conditional branch and the preview members are shared
+        // by both layouts. The aligned version pads the following event call.
+        constexpr uint8_t alignedTimer[] = {
+            0x0f, 0x8d, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0x83, 0xbb, 0xe8, 0x00, 0x00, 0x00,
+            0x00, 0x74, 0x1f, 0xc7, 0x83, 0xe8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x48, 0x8d, 0x8b, 0xf8, 0x00, 0x00, 0x00, 0xba, 0xe8, 0x03, 0x00,
+            0x00, 0xe8, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0x0f, 0x1f, 0x40, 0x00, 0x48, 0x8d,
+            0x0d, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0xe8, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0x8b, 0xd0
+        };
+        const auto site = FindUnique(alignedTimer);
+        if (site != _codeMemSize)
+        {
+            addrJson["CspAddressRVA"]["HSV_SkipTimer"] = _VA + static_cast<uint32_t>(site);
+            Log("HSV preview timer found with aligned event dispatch.");
+        }
+        else
+            LogError("HSV Skip Addr Not Found!");
+    }
 
 
 

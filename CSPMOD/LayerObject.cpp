@@ -1,573 +1,303 @@
-#include"CSPMOD.h"
-#include"AddressTable.h"
+#include "CSPMOD.h"
+#include "AddressTable.h"
 #include "LayerObject.h"
 
+#include <climits>
+#include <cstring>
+#include <utility>
 
+namespace
+{
+using Action = void (*)(LayerObject*);
+using Select = void (*)(LayerObject*, LayerObject*, int, int, int);
+using ReadLayer = LayerObject* (*)(uintptr_t, LayerObject*);
 
-//LayerObject
-//
-// 
-// +0x10 第一bit 是否是调整图层
-// 
-// 
-// +0x16c 第一bit 是否被选中 1正常选中 第3bit表示蒙版选中 
-// +0x16d 第一bit 蒙版和图层是否有连接 
-// CSP貌似有bug，内存中显示，选中蒙版的时候选则其他图层，只将第1bit置0没将第2bit置0
-// +0x170 第一bit 是否可见 第2bit 蒙版是否可见
-// +0x174 第一bit 是否上锁
-// +0x178 第一bit 是否创建了剪辑蒙版
-// 
-// 
-// +0x1A0 第1字节表示图层不透明度，第二字节为1，第1字节为0表示100%
-// 
-// +0x1BC 第1bit 是否是图层组
-// +0x1BC 第5bit 是否打开 0是打开1是关闭
-// 
-// 
-// 
-// +0x1E0 指向图层组第一个图层的指针的指针（begin）
-// +0x1E8 指向图层组第最后一个的后一个图层的指针的指针（end）
-//+0X1EC 第1字节:图层选中flag? 1为正常，3为选中蒙版0为未选中
-//
+static_assert(sizeof(LayerObject) == 2 * sizeof(uintptr_t));
 
+struct NativeString
+{
+    uintptr_t words[6]{};
+};
 
+using ConstructString = NativeString* (*)(NativeString*);
+using DestroyString = void (*)(NativeString*);
+using ReadLabelResource = LayerObject* (*)(LayerObject*);
+using LookupLabel = void (*)(NativeString*, uint32_t, LayerObject*);
+using Merge = int (*)(LayerObject*, const NativeString*, int, int, int*);
 
+const void* controllerRoot = nullptr;
+ReadLayer readCurrent = nullptr;
+ReadLayer readParent = nullptr;
+Select selectLayer = nullptr;
+Action duplicateLayer = nullptr;
+Action moveUp = nullptr;
+Action moveDown = nullptr;
+Action mergeSelected = nullptr;
+Merge mergeDown = nullptr;
+ConstructString constructString = nullptr;
+DestroyString destroyString = nullptr;
+ReadLabelResource readLabelResource = nullptr;
+LookupLabel lookupLabel = nullptr;
+uint32_t mergeLabel = 0;
+uint32_t groupFlags = 0;
+uint32_t childrenOffset = 0;
 
-//重要！！！！！！！！！
-//LayerObject在原CSP实现中是有引用计数的共享指针.
-//在调用原CSP函数的时候，需要所有有引用计数的入参增加引用计数！！
+// These PWLayer fields have identical meanings and offsets on the verified layouts.
+constexpr uintptr_t namePointer = 0x138;
+constexpr uintptr_t nameLength = 0x148;
+constexpr uintptr_t nameInline = 0x150;
+constexpr uintptr_t selectionFlags = 0x16c;
+constexpr uintptr_t visibilityFlags = 0x170;
+constexpr uintptr_t lockFlags = 0x174;
+constexpr uintptr_t clippingFlags = 0x178;
+
+bool IsReadable(const LayerObject& layer)
+{
+    return layer.ptr && childrenOffset &&
+        CSPMOD::IsPtrValid(layer.ptr, childrenOffset + 2 * sizeof(uintptr_t));
+}
+
+void Retain(const LayerObject& reference)
+{
+    InterlockedIncrement(reinterpret_cast<LONG*>(reference.ptr_ref + 8));
+}
+
+void Release(const LayerObject& reference)
+{
+    if (!reference.ptr_ref ||
+        InterlockedDecrement(reinterpret_cast<LONG*>(reference.ptr_ref + 8)) != 0)
+        return;
+
+    using ReleaseFunction = void (*)(uintptr_t);
+    const auto* vtable = *reinterpret_cast<ReleaseFunction**>(reference.ptr_ref);
+    vtable[1](reference.ptr_ref);
+    if (InterlockedDecrement(reinterpret_cast<LONG*>(reference.ptr_ref + 12)) == 0)
+        vtable[2](reference.ptr_ref);
+}
+
+struct OwnedLayer
+{
+    LayerObject value{};
+    ~OwnedLayer() { Release(value); }
+};
+
+LayerObject GetController()
+{
+    uintptr_t dispatcher = 0;
+    LayerObject controller;
+    // URApplication embeds the dispatcher at +0x148 and owns the canvas model at +0x318.
+    if (!controllerRoot || !CSPMOD::TryGetValue(controllerRoot, &dispatcher) || !dispatcher ||
+        !CSPMOD::TryGetValue(dispatcher + 0x1d0, &controller) || !controller.ptr || !controller.ptr_ref ||
+        !CSPMOD::IsPtrValid(controller.ptr, 0x108) || !CSPMOD::IsPtrValid(controller.ptr_ref, 16))
+        return {};
+    return controller;
+}
+
+bool Run(Action action)
+{
+    auto controller = GetController();
+    if (!action || !controller.ptr)
+        return false;
+    // These native actions take the shared reference by value and destroy that copy.
+    Retain(controller);
+    action(&controller);
+    return true;
+}
+
+bool TestFlag(const LayerObject& layer, uintptr_t offset, uint8_t mask)
+{
+    uint8_t value = 0;
+    return layer.ptr && CSPMOD::TryGetValue(layer.ptr + offset, &value) && (value & mask);
+}
+
+void SetFlag(const LayerObject& layer, uintptr_t offset, uint8_t mask, bool enabled)
+{
+    if (!IsReadable(layer))
+        return;
+    auto& value = *reinterpret_cast<uint8_t*>(layer.ptr + offset);
+    value = enabled ? value | mask : value & ~mask;
+}
+
+struct ChildRange
+{
+    uintptr_t begin;
+    uintptr_t end;
+};
+
+ChildRange GetChildren(const LayerObject& layer)
+{
+    ChildRange range{};
+    if (!IsReadable(layer) || !CSPMOD::TryGetValue(layer.ptr + childrenOffset, &range) ||
+        range.end < range.begin || (range.end - range.begin) % sizeof(LayerObject) != 0 ||
+        (range.end - range.begin) / sizeof(LayerObject) > INT_MAX ||
+        (range.end != range.begin && !CSPMOD::IsPtrValid(range.begin, range.end - range.begin)))
+        return {};
+    return range;
+}
+}
 
 void LayerObject::Init()
 {
+    controllerRoot = AddressTable::GetAddress("LayerObject_Base");
+    readCurrent = reinterpret_cast<ReadLayer>(AddressTable::GetAddress("LayerObject_CurrentLayer"));
+    readParent = reinterpret_cast<ReadLayer>(AddressTable::GetAddress("LayerObject_Parent"));
+    selectLayer = reinterpret_cast<Select>(AddressTable::GetAddress("LayerObject_SelectThisLayer_Func"));
+    duplicateLayer = reinterpret_cast<Action>(AddressTable::GetAddress("LayerObject_Duplicate_Func"));
+    moveUp = reinterpret_cast<Action>(AddressTable::GetAddress("LayerObject_MoveUp_Func"));
+    moveDown = reinterpret_cast<Action>(AddressTable::GetAddress("LayerObject_MoveDown_Func"));
+    mergeSelected = reinterpret_cast<Action>(AddressTable::GetAddress("LayerObject_MergeSelect_Func"));
+    mergeDown = reinterpret_cast<Merge>(AddressTable::GetAddress("LayerObject_MergeDown_Func"));
+    constructString = reinterpret_cast<ConstructString>(AddressTable::GetAddress("LayerObject_StringConstruct"));
+    destroyString = reinterpret_cast<DestroyString>(AddressTable::GetAddress("LayerObject_StringDestroy"));
+    readLabelResource = reinterpret_cast<ReadLabelResource>(AddressTable::GetAddress("LayerObject_LabelResource"));
+    lookupLabel = reinterpret_cast<LookupLabel>(AddressTable::GetAddress("LayerObject_LabelLookup"));
 
-    layerBaseAddr = AddressTable::GetAddress("LayerObject_Base");
-	layer_selectThisLayerFuncAddr = AddressTable::GetAddress("LayerObject_SelectThisLayer_Func");
-	layer_duplicateFuncAddr = AddressTable::GetAddress("LayerObject_Duplicate_Func");
-
-	//注意，这个设置可见的函数在是未使用的 且CSP5.0后没找到
-	layer_setVisibleFuncAddr = AddressTable::GetAddress("LayerObject_SetVisible_Func");
-
-
-	layer_moveUpFuncAddr = AddressTable::GetAddress("LayerObject_MoveUp_Func");
-	layer_moveDownFuncAddr = AddressTable::GetAddress("LayerObject_MoveDown_Func");
-	layer_mergeDownFuncAddr = AddressTable::GetAddress("LayerObject_MergeDown_Func");
-	layer_mergeDownPatchAddr = AddressTable::GetAddress("LayerObject_MergeDownPatchAddr");
-	layer_mergeSelectFuncAddr = AddressTable::GetAddress("LayerObject_MergeSelect_Func");
-	layer_createLayerFuncAddr = AddressTable::GetAddress("LayerObject_CreateLayer_Func");
-
-
-	layer_getMenuFuncParam2FuncAddr = AddressTable::GetAddress("LayerObject_GetMenuFuncParam2_Func");
-	layer_releaseMenuFuncParam2FuncAddr = AddressTable::GetAddress("LayerObject_ReleaseMenuFuncParam2_Func");
-	layer_getMenuFuncParam3FuncAddr = AddressTable::GetAddress("LayerObject_GetMenuFuncParam3_Func");
-	layer_releaseMenuFuncParam3FuncAddr = AddressTable::GetAddress("LayerObject_ReleaseMenuFuncParam3_Func");
-
+    if (const auto* label = static_cast<const uint8_t*>(AddressTable::GetAddress("LayerObject_MergeLabel")))
+        memcpy(&mergeLabel, label + 4, sizeof(mergeLabel));
+    if (const auto* group = static_cast<const uint8_t*>(AddressTable::GetAddress("LayerObject_Group")))
+        memcpy(&groupFlags, group + 2, sizeof(groupFlags));
+    if (const auto* count = static_cast<const uint8_t*>(AddressTable::GetAddress("LayerObject_ChildCount")))
+        memcpy(&childrenOffset, count + 10, sizeof(childrenOffset));
 }
 
 bool LayerObject::ApplyEffectAvailable()
 {
-	return bool(layerBaseAddr && layer_selectThisLayerFuncAddr && layer_duplicateFuncAddr
-		&& layer_moveUpFuncAddr && layer_moveDownFuncAddr
-		&& layer_mergeDownFuncAddr && layer_mergeDownPatchAddr && layer_mergeSelectFuncAddr
-		&& layer_createLayerFuncAddr
-		&& layer_getMenuFuncParam2FuncAddr && layer_releaseMenuFuncParam2FuncAddr
-		//&& layer_getMenuFuncParam3FuncAddr && layer_releaseMenuFuncParam3FuncAddr
-		);
-
+    return controllerRoot && readCurrent && readParent && selectLayer && duplicateLayer &&
+        moveUp && moveDown && mergeSelected && mergeDown && constructString && destroyString &&
+        readLabelResource && lookupLabel && mergeLabel &&
+        ((childrenOffset == 0x1e0 && groupFlags == 0x1bc) ||
+         (childrenOffset == 0x1e8 && groupFlags == 0x1c4));
 }
-
-
-
 
 LayerObject LayerObject::GetCurrentLayer()
 {
-	if(!layerBaseAddr)return LayerObject();
-	uintptr_t pLayer = *(uintptr_t*)(layerBaseAddr);
-	if (!CSPMOD::IsPtrValid(pLayer + 0x290))return LayerObject();
-		pLayer = *(uintptr_t*)(pLayer + 0x290);
-	if (!CSPMOD::IsPtrValid(pLayer + 0x20))return LayerObject();
-		pLayer = *(uintptr_t*)(pLayer + 0x20);
-	if (!CSPMOD::IsPtrValid(pLayer + 0x38))return LayerObject();
-		pLayer = *(uintptr_t*)(pLayer + 0x38);
-	if (!CSPMOD::IsPtrValid(pLayer + 0x240))return LayerObject();
-		pLayer = *(uintptr_t*)(pLayer + 0x240);
-	if (!CSPMOD::IsPtrValid(pLayer + 0x378))return LayerObject();
-	pLayer = pLayer + 0x378;
-	
-	LayerObject obj= *(LayerObject*)pLayer;
-	if (!obj.CheckPtr())return LayerObject();
-	return obj;
+    const auto controller = GetController();
+    if (!readCurrent || !controller.ptr)
+        return {};
+    OwnedLayer current;
+    readCurrent(controller.ptr, &current.value);
+    return IsReadable(current.value) ? current.value : LayerObject{};
 }
 
 LayerObject LayerObject::GetCurrentRoot()
 {
-	if (!layerBaseAddr)return LayerObject();
-	//windows这边采用的是指针扫描的方法寻找基址，和mac那边关系相差很大
-	// 
-	// 笔记  找出目标地址，生成目标地址的指针地图，然后重启程序，再找出目标地址，生成目标地址的指针地图。
-	//		右键新找到的地址进行指针扫描，基于新的指针地图，并选择参考旧指针地图和旧地址。
-	// 
-	// 这里选择了和GetCurrentLayer在前几个指针相近的指针路径
-	//144F61560 + 290 + 20 + 38 +	(指针地图在这里合拢)  270 + 0+20
-	uintptr_t pLayer = *(uintptr_t*)(layerBaseAddr);
-	if (!CSPMOD::IsPtrValid(pLayer + 0x290))return LayerObject();
-	pLayer = *(uintptr_t*)(pLayer + 0x290);
-	
-	if (!CSPMOD::IsPtrValid(pLayer + 0x20))return LayerObject();
-	pLayer = *(uintptr_t*)(pLayer + 0x20);
-	if (!CSPMOD::IsPtrValid(pLayer + 0x38))return LayerObject();
-	pLayer = *(uintptr_t*)(pLayer + 0x38);
-	if (!CSPMOD::IsPtrValid(pLayer + 0x270))return LayerObject();
-	pLayer = *(uintptr_t*)(pLayer + 0x270);
+    const auto controller = GetController();
+    if (!readCurrent || !readParent || !controller.ptr)
+        return {};
 
-	if (!CSPMOD::IsPtrValid(pLayer+0x0))return LayerObject();
-	pLayer = *(uintptr_t*)(pLayer + 0x0);
-
-	if (!CSPMOD::IsPtrValid(pLayer + 0x20))return LayerObject();
-	pLayer = pLayer + 0x20;
-
-
-	LayerObject obj = *(LayerObject*)pLayer;
-	if (!obj.CheckPtr())return LayerObject();
-	return obj;
+    OwnedLayer current;
+    readCurrent(controller.ptr, &current.value);
+    for (int depth = 0; depth < 1024 && IsReadable(current.value); ++depth)
+    {
+        OwnedLayer parent;
+        readParent(current.value.ptr, &parent.value);
+        if (!parent.value.ptr)
+            return current.value;
+        if (parent.value.ptr == current.value.ptr)
+            return {};
+        std::swap(current.value, parent.value);
+    }
+    return {};
 }
 
-void* LayerObject::GetCurrentHost()
+int LayerObject::GetChildLayerCount() const
 {
-	if (!layerBaseAddr)return nullptr;
-	uintptr_t pLayer = *(uintptr_t*)(layerBaseAddr);
-	if (!CSPMOD::IsPtrValid(pLayer + 0x1D0))return nullptr;
-	pLayer = *(uintptr_t*)(pLayer + 0x1D0);
-
-	if (!CSPMOD::IsPtrValid(pLayer + 0x100))return nullptr;
-	pLayer = *(uintptr_t*)(pLayer + 0x100);
-	if (!CSPMOD::IsPtrValid(pLayer + 0xA0))return nullptr;
-	pLayer = *(uintptr_t*)(pLayer + 0xA0);
-	if (!CSPMOD::IsPtrValid(pLayer + 0x88))return nullptr;
-	pLayer = *(uintptr_t*)(pLayer + 0x88);
-
-	if (!CSPMOD::IsPtrValid(pLayer + 0x0))return nullptr;
-	pLayer = *(uintptr_t*)(pLayer + 0x0);
-
-	return (void*)pLayer;
+    const auto children = GetChildren(*this);
+    return static_cast<int>((children.end - children.begin) / sizeof(LayerObject));
 }
 
-
-int LayerObject::GetChildLayerCount()
+LayerObject LayerObject::GetChildAt(int index) const
 {
-
-	uintptr_t begin = *(uintptr_t*)(ptr + 0x1E0);
-	uintptr_t end = *(uintptr_t*)(ptr + 0x1E8);
-	return static_cast<int>((end - begin) >> 4);
+    const auto children = GetChildren(*this);
+    if (index < 0 || static_cast<size_t>(index) >= (children.end - children.begin) / sizeof(LayerObject))
+        return {};
+    LayerObject child;
+    if (!CSPMOD::TryGetValue(children.begin + index * sizeof(LayerObject), &child) || !IsReadable(child))
+        return {};
+    return child;
 }
 
-LayerObject LayerObject::GetChildAt(int index)
+LayerObject LayerObject::GetChildAt_TopToBottom(int index) const
 {
-	uintptr_t begin = *(uintptr_t*)(ptr + 0x1E0);
-	return *(LayerObject*)(begin + index * (2 * sizeof(uintptr_t)));
+    return index < 0 ? LayerObject{} : GetChildAt(GetChildLayerCount() - 1 - index);
 }
-LayerObject LayerObject::GetChildAt_TopToBottom(int index)
+
+std::wstring_view LayerObject::GetName() const
 {
-	int childCount = GetChildLayerCount();
-	int realIndex = childCount - 1 - index;
-	return GetChildAt(realIndex);
+    const wchar_t* name = nullptr;
+    uint32_t length = 0;
+    if (!IsReadable(*this) || !CSPMOD::TryGetValue(ptr + namePointer, &name) ||
+        !CSPMOD::TryGetValue(ptr + nameLength, &length) || !length)
+        return {};
+    if (!name)
+        name = reinterpret_cast<const wchar_t*>(ptr + nameInline);
+    if (!CSPMOD::IsPtrValid(name, static_cast<size_t>(length) * sizeof(wchar_t)))
+        return {};
+    return {name, length};
 }
 
-void LayerObject::Duplicate()
+bool LayerObject::SetSelect() const
 {
-	if (!layer_duplicateFuncAddr)return;
-	_FUNC_1F3 _func = (_FUNC_1F3)(layer_duplicateFuncAddr);
-	uintptr_t param[2];
+    auto controller = GetController();
+    if (!selectLayer || !controller.ptr || !IsReadable(*this) ||
+        !ptr_ref || !CSPMOD::IsPtrValid(ptr_ref, 16))
+        return false;
 
-	uintptr_t ptr = *(uintptr_t*)(LayerObject::layerBaseAddr);
-	//需要增加引用计数
-	uintptr_t refPtr = *(uintptr_t*)(ptr + 0x1D8);
-	(*(uint32_t*)(refPtr + 8))++;
-
-
-	ptr = *(uintptr_t*)(ptr + 0x1D0);
-	param[0] = ptr;
-	param[1] = *(uintptr_t*)(param[0] + 0x30);
-	_func(param, 0, 0);
-
-
-
+    auto layer = *this;
+    Retain(controller);
+    Retain(layer);
+    selectLayer(&controller, &layer, 1, 0, 0);
+    return true;
 }
 
-void LayerObject::AddSelect()
+void LayerObject::AddSelect() const { SetFlag(*this, selectionFlags, 1, true); }
+bool LayerObject::IsLocked() const { return TestFlag(*this, lockFlags, 1); }
+bool LayerObject::IsVisible() const { return TestFlag(*this, visibilityFlags, 1); }
+bool LayerObject::IsLayerMaskVisible() const { return TestFlag(*this, visibilityFlags, 2); }
+bool LayerObject::HasLayerClippingMask() const { return TestFlag(*this, clippingFlags, 1); }
+bool LayerObject::IsGroup() const { return groupFlags && TestFlag(*this, groupFlags, 1); }
+bool LayerObject::IsGroupOpen() const { return IsGroup() && !TestFlag(*this, groupFlags, 0x10); }
+bool LayerObject::IsAdjustLayer() const { return TestFlag(*this, 0x10, 1); }
+
+void LayerObject::SetVisibility(bool visible) const { SetFlag(*this, visibilityFlags, 1, visible); }
+void LayerObject::SetLayerMaskVisibility(bool visible) const { SetFlag(*this, visibilityFlags, 2, visible); }
+void LayerObject::SetLocked(bool locked) const { SetFlag(*this, lockFlags, 1, locked); }
+void LayerObject::SetLayerClippingMask(bool clipped) const { SetFlag(*this, clippingFlags, 1, clipped); }
+void LayerObject::SetGroupOpen(bool open) const
 {
-	(*(uint8_t*)(ptr + 0x16c))|=1;
+    if (IsGroup())
+        SetFlag(*this, groupFlags, 0x10, !open);
 }
 
-void LayerObject::SetSelect(bool b)
+bool LayerObject::Duplicate() { return Run(duplicateLayer); }
+bool LayerObject::MoveUp() { return Run(moveUp); }
+bool LayerObject::MoveDown() { return Run(moveDown); }
+bool LayerObject::MergeSelect() { return Run(mergeSelected); }
+
+bool LayerObject::MergeDown()
 {
-	if (layer_selectThisLayerFuncAddr)
-	{
+    auto controller = GetController();
+    if (!ApplyEffectAvailable() || !controller.ptr)
+        return false;
 
-			_FUNC_1F4 func = (_FUNC_1F4)layer_selectThisLayerFuncAddr;
-			uintptr_t param[2];
-			uintptr_t ptr = *(uintptr_t*)(LayerObject::layerBaseAddr);
-			//需要增加引用计数
-			uintptr_t refPtr = *(uintptr_t*)(ptr + 0x1D8);
-			(*(uint32_t*)(refPtr + 8))++;
-			this->_AddRef();
+    LayerObject resource;
+    readLabelResource(&resource);
+    if (!resource.ptr)
+    {
+        Release(resource);
+        return false;
+    }
 
-			ptr = *(uintptr_t*)(ptr + 0x1D0);
-			param[0] = ptr;
-			param[1] = *(uintptr_t*)(param[0] + 0x30);
+    NativeString label;
+    constructString(&label);
+    lookupLabel(&label, mergeLabel, &resource);
 
-
-
-			func(param, this, (void*)(uintptr_t)(b?1:0), 0);
-
-
-
-
-	}
+    Retain(controller);
+    // The non-interactive branch reads this option if the lower layer has a mask.
+    // 1 preserves the lower mask, matching the dialog's result code 4.
+    int preserveLowerMask = 1;
+    const int result = mergeDown(&controller, &label, 0, 0, &preserveLowerMask);
+    destroyString(&label);
+    return result != 0;
 }
-
-std::wstring_view LayerObject::GetName()
-{
-	return *(wchar_t**)(ptr + 0x138);
-}
-
-bool LayerObject::CheckPtr()
-{
-	//对图层的指针进行一次简单的验证
-	//验证逻辑是最远处的内容是否可读
-
-	return CSPMOD::IsPtrValid(ptr,0x1E8);
-}
-
-void LayerObject::_AddRef()
-{
-	if (!ptr_ref)return;
-	//uintptr_t refAddr = *(uintptr_t*)ptr_ref;
-	(*(uint32_t*)(ptr_ref + 8))++;
-}
-
-bool LayerObject::IsLocked()
-{
-	return (*(uint8_t*)(ptr + 0x174)) & 0x1;
-}
-
-bool LayerObject::IsVisible()
-{
-	return (*(uint8_t*)(ptr + 0x170)) & 0x1;
-}
-bool LayerObject::IsLayerMaskVisible()
-{
-	return (*(uint8_t*)(ptr + 0x170)) & 0x2;
-}
-
-void LayerObject::SetLayerMaskVisibility(bool b)
-{
-	if (b)
-	{
-		(*(uint8_t*)(ptr + 0x170)) |= 0x2;
-	}
-	else
-	{
-		(*(uint8_t*)(ptr + 0x170)) &= 0xFD;
-	}
-}
-
-bool LayerObject::HasLayerClippingMask()
-{
-	return (*(uint8_t*)(ptr + 0x178)) & 0x1;
-}
-
-bool LayerObject::HasLayerMask()
-{
-	//FIXME/TODO:应该用是否有指针进行判断
-	return (*(uint8_t*)(ptr + 0x170)) & 0x2;
-}
-
-void LayerObject::SetVisibility(bool b)
-{
-	if (b)
-	{
-		(*(uint8_t*)(ptr + 0x170)) |= 0x1;
-	}
-	else
-	{
-		(*(uint8_t*)(ptr + 0x170)) &= 0xFE;
-	}
-	return;
-
-	//使用函数而不是直接在数据中设置值是为了能有画面刷新
-	if (!layer_setVisibleFuncAddr|| !layerBaseAddr)return;
-
-	_FUNC_1F2 _func = (_FUNC_1F2)(layer_setVisibleFuncAddr);
-	uintptr_t param[2];
-
-	uintptr_t ptr = *(uintptr_t*)(LayerObject::layerBaseAddr);
-	//需要增加引用计数
-	uintptr_t refPtr = *(uintptr_t*)(ptr + 0x1D8);
-	(*(uint32_t*)(refPtr + 8))++;
-
-
-	ptr = *(uintptr_t*)(ptr + 0x1D0);
-	param[0] = ptr;
-	param[1] = *(uintptr_t*)(param[0] + 0x30);
-
-
-
-
-	_func(param, (void*)b);
-
-
-
-}
-
-void LayerObject::SetLocked(bool b)
-{
-	//return (*(uint8_t*)(ptr + 0x174)) & 0x1;
-
-	uint8_t state = (*(uint8_t*)(ptr + 0x174));
-	if (b)
-	{
-		state = state | 0x1;
-	}
-	else
-	{
-		state = state & 0xFE;
-
-	}
-	(*(uint8_t*)(ptr + 0x174)) = state;
-}
-
-void LayerObject::SetLayerClippingMask(bool b)
-{
-	//蒙版函数难以用特征码进行搜索这里用直接设置数值的方式
-	uint8_t state = (*(uint8_t*)(ptr + 0x178));
-	if (b)
-	{
-		state = state | 0x1;
-	}
-	else
-	{
-		state = state & 0xFE;
-
-	}
-	(*(uint8_t*)(ptr + 0x178)) = state;
-	//坏了这个不刷新画面的，用代码调用这个后调用向下合并会导致蒙版无效
-	//在单帧里尝试修改两次visibility是无效的
-	//SetVisibility(!IsVisible());
-	//SetVisibility(!IsVisible());
-
-	//尝试将visibleflag修改后再设置可见度失败
-	//{
-	//	bool isVisible = (*(uint8_t*)(ptr + 0x170))&0x01;
-	//	//在第一bit所以直接加减
-	//	if (isVisible)
-	//	{
-	//		(*(uint8_t*)(ptr + 0x170)) -= 1;
-	//	}
-	//	else
-	//	{
-	//		(*(uint8_t*)(ptr + 0x170)) += 1;
-	//	}
-	//	SetVisibility(isVisible);
-	//}
-	
-
-	//错误的根本不能updown
-	//先up后down吧因为处理的图层一定在图层组内，那么必定能up
-	//MoveUp();
-	//MoveDown();
-
-}
-
-uint16_t LayerObject::GetOpacity()
-{
-	//0~256
-	uint16_t opacity= (*(uint16_t*)(ptr + 0x1A0));
-	opacity &= 0x1FF;
-	return opacity;
-}
-
-void LayerObject::SetOpacity(uint16_t opacity)
-{
-	opacity &= 0x1FF;
-	uint16_t oldOpacityBytes = (*(uint16_t*)(ptr + 0x1A0));
-	oldOpacityBytes &= 0xFE00;
-	(*(uint16_t*)(ptr + 0x1A0)) = oldOpacityBytes+ opacity;
-}
-
-bool LayerObject::IsGroup()
-{
-	return  (*(uint8_t*)(ptr + 0x1BC))&0x1;
-}
-
-bool LayerObject::IsGroupOpen()
-{
-	return  IsGroup()&&(
-		!((*(uint8_t*)(ptr + 0x1BC))&0x10)
-		);
-}
-
-void LayerObject::SetGroupOpen(bool bOpen)
-{
-	if (ptr == GetCurrentRoot().ptr)return;
-	if (bOpen)
-	{
-		uint8_t oldValue = *(uint8_t*)(ptr + 0x1BC);
-		oldValue &= 0xEF;//1110'1111
-		*(uint8_t*)(ptr + 0x1BC)= oldValue;
-	}
-	else
-	{
-		uint8_t oldValue = *(uint8_t*)(ptr + 0x1BC);
-		oldValue |= 0x10;
-		*(uint8_t*)(ptr + 0x1BC) = oldValue;
-	}
-}
-
-bool LayerObject::IsAdjustLayer()
-{
-	return *(uint8_t*)(ptr + 0x10) & 0x01;
-}
-
-void LayerObject::MoveUp()
-{
-	//SetSelect();
-
-	uintptr_t param2[400];
-	_FUNC_1F1 _funcGetParam2 = (_FUNC_1F1)(layer_getMenuFuncParam2FuncAddr);
-	_FUNC_1F1 _funcReleaseParam2 = (_FUNC_1F1)(layer_releaseMenuFuncParam2FuncAddr);
-	_funcGetParam2(param2);
-
-	_FUNC_1F2 _func = (_FUNC_1F2)(layer_moveUpFuncAddr);
-
-
-	uintptr_t param[2];
-
-	uintptr_t ptr = *(uintptr_t*)(LayerObject::layerBaseAddr);
-	//需要增加引用计数
-	uintptr_t refPtr = *(uintptr_t*)(ptr + 0x1D8);
-	(*(uint32_t*)(refPtr + 8))++;
-
-
-	ptr = *(uintptr_t*)(ptr + 0x1D0);
-
-	param[0] = ptr;
-	param[1] = *(uintptr_t*)(param[0] + 0x30);
-	//size_t result = 0;
-	_func(param, param2);
-
-	_funcReleaseParam2(param2);
-}
-
-void LayerObject::MoveDown()
-{
-	//SetSelect();
-
-	uintptr_t param2[400];
-	_FUNC_1F1 _funcGetParam2 = (_FUNC_1F1)(layer_getMenuFuncParam2FuncAddr);
-	_FUNC_1F1 _funcReleaseParam2 = (_FUNC_1F1)(layer_releaseMenuFuncParam2FuncAddr);
-	_funcGetParam2(param2);
-
-	_FUNC_1F2 _func = (_FUNC_1F2)(layer_moveDownFuncAddr);
-
-
-	uintptr_t param[2];
-
-	uintptr_t ptr = *(uintptr_t*)(LayerObject::layerBaseAddr);
-	//需要增加引用计数
-	uintptr_t refPtr = *(uintptr_t*)(ptr + 0x1D8);
-	(*(uint32_t*)(refPtr + 8))++;
-
-
-	ptr = *(uintptr_t*)(ptr + 0x1D0);
-
-	param[0] = ptr;
-	param[1] = *(uintptr_t*)(param[0] + 0x30);
-	//size_t result = 0;
-	_func(param, param2);
-
-	_funcReleaseParam2(param2);
-}
-
-void LayerObject::MergeDown()
-{
-	if(!layer_mergeDownFuncAddr ||!layer_mergeDownPatchAddr)return;
-
-
-	//调用mergedown之前修改代码以跳过确认图层蒙版的对话框
-	uint8_t oldOp[5];
-	memcpy(oldOp, layer_mergeDownPatchAddr,sizeof(oldOp));
-	uint8_t op_mov_rax_4[5] = {0xB8,0x04,0x00,0x00,0x00};
-
-
-
-	CSPMOD::CodePatch(layer_mergeDownPatchAddr, op_mov_rax_4,sizeof(op_mov_rax_4));
-
-
-
-	//SetSelect();
-	//4.2.0后使用第三个参数会出问题（也有可能是地址没有找对
-	// 传入0时不会出问题，干脆不适用param3
-	//uintptr_t param3[200];
-	//_FUNC_1F1 _funcGetParam3 = (_FUNC_1F1)(layer_getMenuFuncParam3FuncAddr);
-	//_FUNC_1F1 _funcReleaseParam3 = (_FUNC_1F1)(layer_releaseMenuFuncParam3FuncAddr);
-	
-	//_funcGetParam3(param3);
-
-	_FUNC_1F3 _func = (_FUNC_1F3)(layer_mergeDownFuncAddr);
-	uintptr_t param[2];
-	uintptr_t ptr = *(uintptr_t*)(LayerObject::layerBaseAddr);
-	//需要增加引用计数
-	uintptr_t refPtr = *(uintptr_t*)(ptr + 0x1D8);
-	(*(uint32_t*)(refPtr + 8))++;
-	ptr = *(uintptr_t*)(ptr + 0x1D0);
-	param[0] = ptr;
-	param[1] = *(uintptr_t*)(param[0] + 0x30);
-
-	_func(param,(void*)1, 0);//会在下方有蒙版的时候报错？
-
-	//_funcReleaseParam3(param3);
-
-
-	//复原代码
-	CSPMOD::CodePatch(layer_mergeDownPatchAddr, oldOp, sizeof(oldOp));
-
-}
-
-void LayerObject::MergeSelect()
-{
-	uintptr_t param[2];
-
-	uintptr_t ptr = *(uintptr_t*)(LayerObject::layerBaseAddr);
-	//需要增加引用计数
-	uintptr_t refPtr = *(uintptr_t*)(ptr + 0x1D8);
-	(*(uint32_t*)(refPtr + 8))++;
-	ptr = *(uintptr_t*)(ptr + 0x1D0);
-	param[0] = ptr;
-	param[1] = *(uintptr_t*)(param[0] + 0x30);
-	_FUNC_1F1 _func = (_FUNC_1F1)(layer_mergeSelectFuncAddr);
-	_func(param);
-}
-
-void LayerObject::CreateLayer()
-{
-	if (!layer_createLayerFuncAddr)return;
-	_FUNC_1F1 _func = (_FUNC_1F1)(layer_createLayerFuncAddr);
-
-
-	uintptr_t param[2];
-
-	uintptr_t ptr = *(uintptr_t*)(LayerObject::layerBaseAddr);
-	//需要增加引用计数
-	uintptr_t refPtr = *(uintptr_t*)(ptr + 0x1D8);
-	(*(uint32_t*)(refPtr + 8))++;
-
-
-	ptr = *(uintptr_t*)(ptr + 0x1D0);
-
-	param[0] = ptr;
-	param[1] = *(uintptr_t*)(param[0] + 0x30);
-	//size_t result = 0;
-	_func(param);
-}
-
 

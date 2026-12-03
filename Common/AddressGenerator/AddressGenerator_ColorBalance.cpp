@@ -7,6 +7,14 @@
 void AddressGenerator::_PushColorBalanceAddr()
 {
 	Log("Start Find ColorBalance Addresses...");
+    const auto addFramed = [&](const char* name, const auto& pattern) {
+        const auto at = FindUnique(pattern);
+        if (at == _codeMemSize)
+            return false;
+        addrJson["CspAddressRVA"][name] = _VA + static_cast<uint32_t>(at);
+        Log("Located %s with framed color balance layout.", name);
+        return true;
+    };
 	{
 		//色彩平衡创建对话框
 		uint8_t colorBalanceDialogFuncFeature[] = {
@@ -28,6 +36,19 @@ void AddressGenerator::_PushColorBalanceAddr()
 				break;
 			}
 		}
+        if (!success)
+        {
+            constexpr uint8_t framedDialog[] = {
+            0x48, 0x89, 0x5c, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57,
+            0x48, 0x8d, 0xac, 0x24, BYTEWILDCARD, BYTEWILDCARD, 0xff, 0xff, 0x48, 0x81, 0xec, BYTEWILDCARD,
+            BYTEWILDCARD, 0x00, 0x00, 0x48, 0x8b, 0x05, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0x48, 0x33,
+            0xc4, 0x48, 0x89, 0x85, BYTEWILDCARD, BYTEWILDCARD, 0x00, 0x00, 0x4c, 0x8b, 0xf2, 0x48,
+            0x8b, 0xf1, 0x48, 0x8d, 0x4c, 0x24, 0x60, 0xe8, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD,
+            0x90, 0x45, 0x8b, 0x4e, 0x10, 0x41, 0x8b, 0x7e, 0x1c, 0x41, 0x8b, 0x5e,
+            0x14
+            };
+            success = addFramed("ColorBalance_Dialog_Func", framedDialog);
+        }
 		if (!success)
 			LogError( "ColorBalance Dialog Func Not Found!");
 	}
@@ -60,6 +81,18 @@ void AddressGenerator::_PushColorBalanceAddr()
 				break;
 			}
 		}
+        if (!success)
+        {
+            constexpr uint8_t framedLayerDialog[] = {
+            0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x48,
+            0x8d, 0xac, 0x24, BYTEWILDCARD, 0xff, 0xff, 0xff, 0x48, 0x81, 0xec, BYTEWILDCARD, BYTEWILDCARD,
+            0x00, 0x00, 0x0f, 0x29, 0xb4, 0x24, BYTEWILDCARD, BYTEWILDCARD, 0x00, 0x00, 0x48, 0x8b,
+            0x05, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0x48, 0x33, 0xc4, 0x48, 0x89, 0x85, BYTEWILDCARD,
+            0x00, 0x00, 0x00, 0x4d, 0x8b, 0xf8, 0x48, 0x8b, 0xfa, 0x48, 0x8b, 0xf1,
+            0x48, 0x89, 0x4d, 0xc8, 0x48, 0x89, 0x55, 0xd0, 0x45, 0x33, 0xe4
+            };
+            success = addFramed("ColorBalanceLayer_Dialog_Func", framedLayerDialog);
+        }
 		if (!success)
 			LogError( "ColorBalanceLayer Dialog Func Not Found!");
 	}
@@ -105,6 +138,21 @@ void AddressGenerator::_PushColorBalanceAddr()
 				break;
 			}
 		}
+        if (!success)
+        {
+            constexpr uint8_t reorderedPreview[] = {
+            0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0x48, 0x8b, 0xca,
+            0xe8, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0x8b, 0xc8, 0xe8, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD,
+            0x85, 0xc0, 0x74, 0x34, 0x48, 0x8d, 0x4b, 0x60, 0xba, 0xae, 0x5b, 0x01,
+            0x00, 0xe8, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0x48, 0x8b, 0x43, 0x08, 0x48, 0x85,
+            0xc0, 0x74, 0x12, 0x48, 0x8d, 0x53, 0x58, 0x48, 0x8d, 0x4b, 0x10, 0x48,
+            0x83, 0xe0, 0xfe, 0x48, 0x8b, 0x40, 0x08, 0xff, 0xd0
+            };
+            success = addFramed("ColorBalance_BeforeDraw_Func", reorderedPreview);
+            if (success)
+                addrJson["CspAddressRVA"]["ColorBalance_SkipTimer2"] =
+                    addrJson["CspAddressRVA"]["ColorBalance_BeforeDraw_Func"].asUInt() + 26;
+        }
 		if (!success)
 			LogError( "ColorBalanceLayer BeforeDraw Func Not Found!");
 	}
@@ -141,6 +189,17 @@ void AddressGenerator::_PushColorBalanceAddr()
 				break;
 			}
 		}
+        if (!success)
+        {
+            constexpr uint8_t framedParam[] = {
+            0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48,
+            0x83, 0xec, 0x40, 0x48, 0x8b, 0xda, 0x48, 0x8b, 0xf9, 0x48, 0x8d, 0x4c,
+            0x24, 0x20, 0xe8, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0x90, 0x48, 0x8b, 0xcb, 0xe8,
+            BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0x8b, 0xd8, 0x48, 0x8b, 0x4c, 0x24, 0x20, 0x48,
+            0x85, 0xc9, 0x0f, 0x84, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0x85, 0xc0, 0x0f, 0x84
+            };
+            success = addFramed("ColorBalance_OnParamChange_Func", framedParam);
+        }
 		if (!success)
 			LogError( "ColorBalanceLayer OnParamChange Func Not Found!");
 	}
@@ -181,6 +240,8 @@ void AddressGenerator::_PushColorBalanceAddr()
 #endif
 	{
 		//色彩平衡 计时器2
+        if (addrJson["CspAddressRVA"].isMember("ColorBalance_SkipTimer2"))
+            return;
 
 
 		uint8_t colorBalanceTimer2Feature[] = {

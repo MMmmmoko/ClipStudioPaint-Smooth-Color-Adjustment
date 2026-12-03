@@ -11,6 +11,67 @@
 #include"TimeLapseExport.h"
 #include"ScriptAction_ApplyEffects.h"
 #include"AppSettings.h"
+#ifdef CSPMOD_PRIVATE
+#include "CSPHelper.h"
+#include "OklabCurves.h"
+#include "OklabHueSaturation.h"
+#include "PaintColor.h"
+#include "duilib/Image/ImageDecoder_SVG.h"
+#include <cstdio>
+
+namespace
+{
+class FeatureLockIcon final : public ui::Control
+{
+public:
+    using Control::Control;
+
+protected:
+    void PaintBkImage(ui::IRender* render) override
+    {
+        const auto color = CspColorTable::GetContentColor();
+        if (!image || color != imageColor)
+        {
+            char stroke[8];
+            std::snprintf(stroke, sizeof(stroke), "#%06X", color & 0xffffffu);
+            const std::string svg =
+                R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M8 10V7a4 4 0 0 1 8 0v3M6 10h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Zm6 4v2" fill="none" stroke-width="1.8" stroke-linecap="round" stroke=")" +
+                std::string(stroke) + R"("/></svg>)";
+            ui::ImageDecodeParam params;
+            params.m_pFileData = std::make_shared<std::vector<uint8_t>>(svg.begin(), svg.end());
+            const auto decoded = ui::ImageDecoder_SVG().LoadImageData(params);
+            image = decoded ? decoded->GetImageSvg() : nullptr;
+            imageColor = color;
+        }
+        const auto position = GetPos();
+        const int size = Dpi().GetScaleInt(24);
+        const int x = (position.left + position.right - size) / 2;
+        const int y = (position.top + position.bottom - size) / 2;
+        if (const auto bitmap = image ? image->GetBitmap(ui::UiSize(size, size)) : nullptr)
+            render->DrawImage(GetPaintRect(), bitmap.get(), ui::UiRect(x, y, x + size, y + size),
+                ui::UiRect(0, 0, size, size), static_cast<uint8_t>(color >> 24));
+    }
+
+private:
+    std::shared_ptr<ui::ISvgImage> image;
+    uint32_t imageColor = 0;
+};
+}
+#endif
+
+ui::Control* CheckFunction_Dlg::CreateControl(const DString& controlClass)
+{
+    if (controlClass == L"FeatureLockIcon")
+    {
+#ifdef CSPMOD_PRIVATE
+        return new FeatureLockIcon(this);
+#else
+        return new ui::Control(this);
+#endif
+    }
+    return __super::CreateControl(controlClass);
+}
+
 void CheckFunction_Dlg::ShowModalDlg()
 {
     //没有使用原始的domodal函数，所以需要new
@@ -47,6 +108,31 @@ DString CheckFunction_Dlg::GetSkinFile()
 void CheckFunction_Dlg::OnInitWindow()
 {
     __super::OnInitWindow();
+
+#ifdef CSPMOD_PRIVATE
+    const bool licensed = CSPHelper::isProUser();
+    int visiblePaidRows = 0;
+    const auto setPaidFeature = [this, licensed, &visiblePaidRows](const wchar_t* row, const wchar_t* check,
+        const wchar_t* lock, bool supported) {
+        FindControl(row)->SetVisible(supported);
+        FindControl(check)->SetVisible(supported && licensed);
+        FindControl(lock)->SetVisible(supported && !licensed);
+        visiblePaidRows += supported;
+    };
+    setPaidFeature(L"row_colorWheel", L"supportedIcon_colorWheel", L"lockedIcon_colorWheel",
+        licensed ? PaintColor::IsColorWheelAvailable() : PaintColor::IsColorWheelSupported());
+    setPaidFeature(L"row_okHueSat", L"supportedIcon_okHueSat", L"lockedIcon_okHueSat",
+        CustomAdjustmentLayer::SupportsCreation(OklabHueSaturation::Type));
+    setPaidFeature(L"row_okCurves", L"supportedIcon_okCurves", L"lockedIcon_okCurves",
+        CustomAdjustmentLayer::SupportsCreation(OklabCurves::Type));
+    if (visiblePaidRows)
+    {
+        ui::UiRect bounds;
+        GetWindowRect(bounds);
+        const int rowHeight = Dpi().GetScaleInt(36) + Dpi().GetScaleInt(1);
+        Resize(bounds.Width(), bounds.Height() + visiblePaidRows * rowHeight, true, false);
+    }
+#endif
 
     //寻找目标控件
     auto supportedIcon_hsv = static_cast<ui::Control*>(FindControl(L"supportedIcon_hsv"));

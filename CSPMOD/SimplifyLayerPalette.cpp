@@ -14,7 +14,8 @@ namespace
 {
 #ifdef _WIN64
 constexpr uint32_t gateSize = 14;
-constexpr uint32_t nameLayoutSize = 25;
+constexpr uint32_t firstNameTestSize = 7;
+constexpr uint32_t nameBranchSize = 6;
 constexpr uint32_t opacityValueOffset = 0x1b4;
 constexpr uint32_t modeValueOffset = 0x1bc;
 // The native row rounds the 0..256 value to an integer percent.
@@ -22,14 +23,14 @@ constexpr uint32_t firstFullOpacity = 255;
 constexpr uint32_t fullOpacity = 256;
 constexpr uint32_t normalMode = 0;
 constexpr auto opacityGatePattern =
-    "41 83 BE B0 01 00 00 00 0F 84 ?? ?? ?? ?? 48 8D 8D 60 04 00 00 E8";
+    "41 83 BE B0 01 00 00 00 0F 84 ?? ?? ?? ?? 48 8D 8D ?? ?? 00 00 E8";
 constexpr auto opacityValuePattern =
-    "BA 00 01 00 00 41 8B 8E B4 01 00 00 E8 ?? ?? ?? ?? 8B D0 48 8D 8D 50 05 00 00 E8";
+    "BA 00 01 00 00 41 8B 8E B4 01 00 00 E8 ?? ?? ?? ?? 8B D0 48 8D 8D ?? ?? 00 00 E8";
 constexpr auto modeGatePattern =
-    "41 83 BE B8 01 00 00 00 0F 84 ?? ?? ?? ?? 48 8D 8D 00 04 00 00 E8";
+    "41 83 BE B8 01 00 00 00 0F 84 ?? ?? ?? ?? 48 8D 8D ?? ?? 00 00 E8";
 constexpr auto modeValuePattern =
-    "41 8B 96 BC 01 00 00 48 8D 8D 00 04 00 00 E8 ?? ?? ?? ?? "
-    "48 8D 8D 00 04 00 00 E8 ?? ?? ?? ?? 85 C0 0F 8E";
+    "41 8B 96 BC 01 00 00 48 8D 8D ?? ?? 00 00 E8 ?? ?? ?? ?? "
+    "48 8D 8D ?? ?? 00 00 E8 ?? ?? ?? ?? 85 C0 0F 8E";
 constexpr auto nameLayoutPattern =
     "48 8B 45 88 39 45 98 0F 8D ?? ?? ?? ?? 8B 45 44 3B 45 4C "
     "0F 8D ?? ?? ?? ?? 8B 85 BC 02 00 00";
@@ -41,13 +42,40 @@ constexpr auto nameRectTranslationPattern =
 constexpr auto fullRowBoundsPattern =
     "8B 43 48 45 33 ED 89 43 68 8B 43 4C 89 43 6C 8B 43 44 89 43 64";
 
+struct RowNameLayout
+{
+    const char* tests;
+    const char* singleLine;
+    const char* rectTranslation;
+    const char* fullBounds;
+    uint32_t translationCallOffset;
+    uint32_t secondTestSize;
+    uint32_t nameTopOffset;
+    uint32_t scrollOffset;
+
+    uint32_t PatchSize() const { return firstNameTestSize + secondTestSize + 2 * nameBranchSize; }
+};
+
+constexpr RowNameLayout nameLayouts[] = {
+    {nameLayoutPattern, singleLinePattern, nameRectTranslationPattern, fullRowBoundsPattern,
+        21, 6, 0x2b4, 0x87c},
+    {"48 8B 45 E8 39 45 C0 0F 8D ?? ?? ?? ?? 8B 85 84 00 00 00 3B 85 8C 00 00 00 "
+     "0F 8D ?? ?? ?? ?? 8B 45 5C",
+     "8B 45 5C 44 8B 4D A4 41 2B C1 8B 4D 54 2B C1 99 2B C2 D1 F8 44 8D 04 08 43 8D 0C 01",
+     "41 0F 10 46 60 0F 11 45 50 44 8B 85 2C 04 00 00 41 F7 D8 8B D7 F7 DA 48 8D 4D 50 E8",
+     "8B 46 48 45 33 E4 89 46 68 8B 46 4C 89 46 6C 8B 46 44 89 46 64",
+        27, 12, 0x54, 0x42c}
+};
+
 struct RowGates
 {
     uint32_t opacity;
+    uint32_t opacitySkip;
     uint32_t mode;
     uint32_t end;
     uint32_t name;
     uint32_t singleLine;
+    const RowNameLayout* nameLayout;
 };
 
 struct Relays
@@ -76,35 +104,45 @@ RowGates Locate(const NativeCode::Code& code)
 
     const auto opacity = opacityGates.front();
     const auto function = code.Containing(opacity);
-    const auto mode = code.Relative(opacity, 10, gateSize);
-    if (!function.begin || mode <= opacity || mode >= function.end || !code.Match(mode, modeGatePattern))
+    const auto opacitySkip = code.Relative(opacity, 10, gateSize);
+    auto mode = opacitySkip;
+    if (code.Match(opacitySkip, "44 8B 6D 94"))
+        mode += 4; // Preserve the native restoration of the row's text position.
+    if (!function.begin || opacitySkip <= opacity || mode >= function.end || !code.Match(mode, modeGatePattern))
         return {};
 
     const auto end = code.Relative(mode, 10, gateSize);
-    if (end <= mode || end >= function.end || !code.Match(end, "48 8B 9D 78 01 00 00 BF FF FF FF FF"))
+    if (end <= mode || end >= function.end ||
+        (!code.Match(end, "48 8B 9D 78 01 00 00 BF FF FF FF FF") &&
+         !code.Match(end, "48 8B 5D 48 BF FF FF FF FF 48 85 DB")))
         return {};
 
-    const auto opacityValues = code.Find(opacityValuePattern, opacity, mode);
+    const auto opacityValues = code.Find(opacityValuePattern, opacity, opacitySkip);
     const auto modeValues = code.Find(modeValuePattern, mode, end);
     if (opacityValues.size() != 1 || modeValues.size() != 1 ||
         !code.Match(code.Call(opacityValues.front() + 12), "6B C1 64") ||
         !code.Match(code.Call(modeValues.front() + 14), "48 89 5C 24 08 57 48 83 EC 30 48 8B F9"))
         return {};
 
-    RowGates gates{opacity, mode, end, 0, 0};
-    const auto names = code.Find(nameLayoutPattern, function.begin, opacity);
-    const auto translations = code.Find(nameRectTranslationPattern, function.begin, opacity);
-    if (names.size() == 1 && translations.size() == 1 && translations.front() < names.front() &&
-        code.Match(code.Call(translations.front() + 21), "01 11 44 01 41 04 01 51 08 44 01 41 0C C3") &&
-        code.Find(fullRowBoundsPattern).size() == 1)
+    RowGates gates{opacity, opacitySkip, mode, end, 0, 0, nullptr};
+    for (const auto& layout : nameLayouts)
     {
+        const auto names = code.Find(layout.tests, function.begin, opacity);
+        const auto translations = code.Find(layout.rectTranslation, function.begin, opacity);
+        if (names.size() != 1 || translations.size() != 1 || translations.front() >= names.front() ||
+            !code.Match(code.Call(translations.front() + layout.translationCallOffset),
+                "01 11 44 01 41 04 01 51 08 44 01 41 0C C3") || code.Find(layout.fullBounds).size() != 1)
+            continue;
         const auto name = names.front();
-        const auto singleLine = code.Relative(name + 7, 2, 6);
-        if (singleLine > name + nameLayoutSize && singleLine < opacity &&
-            code.Relative(name + 19, 2, 6) == singleLine && code.Match(singleLine, singleLinePattern))
+        const auto singleLine = code.Relative(name + firstNameTestSize, 2, nameBranchSize);
+        if (singleLine > name + layout.PatchSize() && singleLine < opacity &&
+            code.Relative(name + layout.PatchSize() - nameBranchSize, 2, nameBranchSize) == singleLine &&
+            code.Match(singleLine, layout.singleLine))
         {
             gates.name = name;
             gates.singleLine = singleLine;
+            gates.nameLayout = &layout;
+            break;
         }
     }
     return gates;
@@ -195,7 +233,8 @@ uint8_t* BuildRelay(uint8_t* relay, const uint8_t* gate, const uint8_t* skip,
     return cursor + gateSize;
 }
 
-uint8_t* BuildNameRelay(uint8_t* relay, const uint8_t* name, const uint8_t* singleLine, const uint8_t* flag)
+uint8_t* BuildNameRelay(uint8_t* relay, const uint8_t* name, const uint8_t* singleLine,
+    const uint8_t* flag, const RowNameLayout& layout)
 {
     auto* cursor = relay;
     const auto emit = [&cursor](std::initializer_list<uint8_t> bytes) {
@@ -211,9 +250,9 @@ uint8_t* BuildNameRelay(uint8_t* relay, const uint8_t* name, const uint8_t* sing
     };
 
     // Reproduce the two native tests for a second text rectangle.
-    cursor = std::copy_n(name, 7, cursor);
+    cursor = std::copy_n(name, firstNameTestSize, cursor);
     auto* oneLineWidth = branch(0x8d); // jge single line
-    cursor = std::copy_n(name + 13, 6, cursor);
+    cursor = std::copy_n(name + firstNameTestSize + nameBranchSize, layout.secondTestSize, cursor);
     auto* oneLineHeight = branch(0x8d);
     cursor = CompareEnabled(cursor, flag);
     auto* disabled = branch(0x84); // je two lines
@@ -238,10 +277,17 @@ uint8_t* BuildNameRelay(uint8_t* relay, const uint8_t* name, const uint8_t* sing
     // The name rectangle is stack-local and already in scrolled coordinates.
     emit({0x41, 0x8b, 0x46, 0x44, 0x41, 0x8b, 0x4e, 0x4c, 0x3b, 0xc1});
     auto* invalidBounds = branch(0x8d);
-    emit({0x8b, 0x95, 0x7c, 8, 0, 0,       // mov edx, [rbp+87Ch]
-          0x2b, 0xc2, 0x2b, 0xca,           // remove vertical scroll from both bounds
-          0x89, 0x85, 0xb4, 2, 0, 0,       // mov [rbp+2B4h], eax
-          0x89, 0x8d, 0xbc, 2, 0, 0});     // mov [rbp+2BCh], ecx
+    const auto frameOffset = [&cursor](uint32_t offset) {
+        std::memcpy(cursor, &offset, sizeof(offset));
+        cursor += sizeof(offset);
+    };
+    emit({0x8b, 0x95}); // mov edx, [rbp+scrollOffset]
+    frameOffset(layout.scrollOffset);
+    emit({0x2b, 0xc2, 0x2b, 0xca}); // remove vertical scroll from both bounds
+    emit({0x89, 0x85}); // mov [rbp+nameTopOffset], eax
+    frameOffset(layout.nameTopOffset);
+    emit({0x89, 0x8d}); // mov [rbp+nameBottomOffset], ecx
+    frameOffset(layout.nameTopOffset + 8);
     bind(oneLineWidth);
     bind(oneLineHeight);
     WriteJump(cursor, singleLine);
@@ -249,7 +295,7 @@ uint8_t* BuildNameRelay(uint8_t* relay, const uint8_t* name, const uint8_t* sing
 
     for (auto* fixup : {disabled, otherMode, otherOpacity, substituteText, nameSuffix, invalidBounds})
         bind(fixup);
-    WriteJump(cursor, name + nameLayoutSize);
+    WriteJump(cursor, name + layout.PatchSize());
     return cursor + gateSize;
 }
 
@@ -272,7 +318,7 @@ bool InstallGates(uint8_t* image, uint32_t imageSize, const RowGates& gates)
     auto* flag = memory + system.dwPageSize;
     auto* enabled = new (flag) LONG{0};
     const auto* opacityEnd = BuildRelay(relays->opacity.data(), image + gates.opacity,
-        image + gates.mode, flag, opacityValueOffset, firstFullOpacity, true);
+        image + gates.opacitySkip, flag, opacityValueOffset, firstFullOpacity, true);
     const auto* modeEnd = BuildRelay(relays->mode.data(), image + gates.mode,
         image + gates.end, flag, modeValueOffset, normalMode, false);
 
@@ -283,7 +329,8 @@ bool InstallGates(uint8_t* image, uint32_t imageSize, const RowGates& gates)
     DWORD relayCount = 0;
     if (gates.name)
     {
-        const auto* nameEnd = BuildNameRelay(relays->name.data(), image + gates.name, image + gates.singleLine, flag);
+        const auto* nameEnd = BuildNameRelay(relays->name.data(), image + gates.name,
+            image + gates.singleLine, flag, *gates.nameLayout);
         relays->functions[relayCount++] = {rva(relays->name.data()), rva(nameEnd), rva(&relays->unwind)};
     }
     relays->functions[relayCount++] = {rva(relays->opacity.data()), rva(opacityEnd), rva(&relays->unwind)};
@@ -309,7 +356,7 @@ bool InstallGates(uint8_t* image, uint32_t imageSize, const RowGates& gates)
     if (gates.name)
     {
         WriteJump(image + gates.name, relays->name.data());
-        std::memset(image + gates.name + gateSize, 0x90, nameLayoutSize - gateSize);
+        std::memset(image + gates.name + gateSize, 0x90, gates.nameLayout->PatchSize() - gateSize);
     }
     WriteJump(image + gates.opacity, relays->opacity.data());
     WriteJump(image + gates.mode, relays->mode.data());

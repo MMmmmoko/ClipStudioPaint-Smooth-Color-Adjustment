@@ -5,6 +5,18 @@
 
 void AddressGenerator::PushTimeLapseExportAddr()
 {
+    auto& entries = addrJson["CspAddressRVA"];
+    constexpr uint8_t framedExport[] = {
+            0x48, 0x89, 0x5c, 0x24, 0x18, 0x48, 0x89, 0x7c, 0x24, 0x20, 0x55, 0x48, 
+            0x8d, 0x6c, 0x24, BYTEWILDCARD, 0x48, 0x81, 0xec, 0xd0, 0x00, 0x00, 0x00, 0x48, 
+            0x8b, 0x05, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0x48, 0x33, 0xc4, 0x48, 0x89, 0x45, 
+            BYTEWILDCARD, 0x48, 0x8b, 0xda, 0x48, 0x8b, 0xf9, 0x48, 0x89, 0x55, BYTEWILDCARD, 0x48, 
+            0x83, 0x3a, 0x00, 0x75, BYTEWILDCARD, 0x48, 0x8b, 0x5a, 0x08, 0xe9, BYTEWILDCARD, BYTEWILDCARD, 
+            BYTEWILDCARD, BYTEWILDCARD, 0x32, 0xc0, 0x88, 0x45, BYTEWILDCARD, 0x38, 0x81, 0x88, 0x00, 0x00, 
+            0x00, 0x74, BYTEWILDCARD, 0x48, 0x8d, 0x91, 0x90, 0x00, 0x00, 0x00, 0x48, 0x8d, 
+            0x4d, BYTEWILDCARD, 0xe8, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0xb0, 0x01, 0x88, 0x45, BYTEWILDCARD
+    };
+    size_t framedEntry = _codeMemSize;
 	Log("Start Find TimeLapseExport Addresses...");
 	{
 
@@ -79,8 +91,17 @@ void AddressGenerator::PushTimeLapseExportAddr()
 
 		}
 
-		if (!success)
-			LogError( "TimeLapseExport Func Not Found!");
+        if (!success)
+        {
+            framedEntry = FindUnique(framedExport);
+            if (framedEntry != _codeMemSize)
+            {
+                entries["TimeLapseExport_Func"] = _VA + static_cast<uint32_t>(framedEntry);
+                Log("TimeLapseExport Func found with framed settings handler.");
+            }
+            else
+                LogError("TimeLapseExport Func Not Found!");
+        }
 	}
 
     const auto relativeCallTarget = [&](size_t call) {
@@ -113,11 +134,12 @@ void AddressGenerator::PushTimeLapseExportAddr()
         0x48, 0x89, 0x01, 0x48, 0x8b, 0x42, 0x08, 0x48, 0x89, 0x41, 0x08,
         0x48, 0x8b, 0xc1, 0xc3
     };
-    auto& entries = addrJson["CspAddressRVA"];
     const auto duration = uniqueMatch(engageDuration, sizeof(engageDuration));
-    if (duration != _codeMemSize)
+    if (duration != _codeMemSize || framedEntry != _codeMemSize)
     {
-        const auto copy = relativeCallTarget(duration + 27);
+        constexpr size_t framedCopyCall = sizeof(framedExport) - 10;
+        static_assert(framedExport[framedCopyCall] == 0xe8);
+        const auto copy = relativeCallTarget(duration != _codeMemSize ? duration + 27 : framedEntry + framedCopyCall);
         if (copy >= 0 && static_cast<uint64_t>(copy) + sizeof(copyDuration) <= _codeMemSize &&
             _MatchFeatureCode(_codeMem + copy, copyDuration, sizeof(copyDuration)))
         {
@@ -137,6 +159,16 @@ void AddressGenerator::PushTimeLapseExportAddr()
     constexpr uint8_t udmWriterCall[] = {
         0x48, 0x8b, 0xd0, 0x48, 0x8d, 0x4d, 0xa0, 0xe8
     };
+    constexpr uint8_t framedWriterCall[] = {
+        0x48, 0x8d, 0x95, BYTEWILDCARD, BYTEWILDCARD, 0, 0, 0x48, 0x8d, 0x4d, 0xa0, 0xe8,
+        BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD,
+        0x8b, 0xd8, 0x48, 0x8d, 0x8d, BYTEWILDCARD, BYTEWILDCARD, 0, 0,
+        0xe8, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, 0x85, 0xdb, 0x0f, 0x84
+    };
+    constexpr uint8_t framedWriterEntry[] = {
+        0x4c, 0x8b, 0xdc, 0x49, 0x89, 0x6b, 0x18, 0x49, 0x89, 0x73, 0x20, 0x41, 0x56, 0x48, 0x83, 0xec, 0x60,
+        0x48, 0x83, 0x39, 0, 0x48, 0x8b, 0xf1, 0x0f, 0x85
+    };
     size_t writerReturns[2]{};
     size_t writerCount = 0;
     int64_t writerTarget = -1;
@@ -146,14 +178,25 @@ void AddressGenerator::PushTimeLapseExportAddr()
             continue;
         const auto argsEnd = i + sizeof(writerArguments);
         size_t call;
+        bool framed = false;
         if (_MatchFeatureCode(_codeMem + argsEnd, cspWriterCall, sizeof(cspWriterCall)))
             call = argsEnd + sizeof(cspWriterCall) - 1;
         else if (_MatchFeatureCode(_codeMem + argsEnd, udmWriterCall, sizeof(udmWriterCall)))
             call = argsEnd + sizeof(udmWriterCall) - 1;
+        else if (sizeof(framedWriterCall) <= _codeMemSize - argsEnd &&
+            _MatchFeatureCode(_codeMem + argsEnd, framedWriterCall, sizeof(framedWriterCall)))
+        {
+            call = argsEnd + sizeof(cspWriterCall) - 1;
+            framed = true;
+        }
         else
             continue;
 
         const auto target = relativeCallTarget(call);
+        if (framed && (target < 0 || static_cast<uint64_t>(target) >= _codeMemSize ||
+            sizeof(framedWriterEntry) > _codeMemSize - static_cast<size_t>(target) ||
+            !_MatchFeatureCode(_codeMem + target, framedWriterEntry, sizeof(framedWriterEntry))))
+            continue;
         if (writerCount >= 2 || target < 0 || static_cast<uint64_t>(target) >= _codeMemSize ||
             (writerCount && target != writerTarget))
         {
@@ -164,8 +207,10 @@ void AddressGenerator::PushTimeLapseExportAddr()
         writerReturns[writerCount++] = call + 5;
     }
 
-    using TimeLapseExportSignatures::addStream;
-    const auto stream = uniqueMatch(addStream, sizeof(addStream));
+    using namespace TimeLapseExportSignatures;
+    auto stream = uniqueMatch(addStream, sizeof(addStream));
+    if (stream == _codeMemSize)
+        stream = uniqueMatch(addStreamReordered, sizeof(addStreamReordered));
     if (stream == _codeMemSize || !writerCount)
     {
         LogError("TimeLapseExport H.264 stream or writer callers not found.");

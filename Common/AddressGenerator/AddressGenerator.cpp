@@ -1,6 +1,7 @@
 #include "AddressGenerator.h"
 #include <SDL3/SDL.h>
 #include <cstdarg>
+#include <cstring>
 
 void AddressGenerator::SetUpCode(const uint8_t* code, size_t size, uint32_t rva, std::ostream* log)
 {
@@ -26,10 +27,8 @@ void AddressGenerator::Scan()
     PushCSPHelperAddr();
     _PushHsvAddr();
     _PushColorBalanceAddr();
-    _PushToneCurveAddr();
     PushCSPDataAddr();
     PushTimeLapseExportAddr();
-    PushLayerObjectAddr();
     PushTimerPointAddr();
     PushUDMPluginUnlockAddr();
     PushCustomFilterAddr();
@@ -67,6 +66,29 @@ bool AddressGenerator::_MatchFeatureCode(const uint8_t* code, const uint8_t* fea
             return false;
     }
     return true;
+}
+
+size_t AddressGenerator::FindUnique(const uint8_t* feature, size_t size) const
+{
+    if (!size || size > _codeMemSize || feature[0] == BYTEWILDCARD)
+        return _codeMemSize;
+    const auto* cursor = _codeMem;
+    const auto* end = _codeMem + _codeMemSize - size + 1;
+    size_t result = _codeMemSize;
+    while (cursor < end)
+    {
+        const auto* hit = static_cast<const uint8_t*>(std::memchr(cursor, feature[0], end - cursor));
+        if (!hit)
+            break;
+        if (_MatchFeatureCode(hit, feature, size))
+        {
+            if (result != _codeMemSize)
+                return _codeMemSize;
+            result = static_cast<size_t>(hit - _codeMem);
+        }
+        cursor = hit + 1;
+    }
+    return result;
 }
 
 void AddressGenerator::PushTimerPointAddr()
@@ -194,6 +216,42 @@ void AddressGenerator::PushUDMPluginUnlockAddr()
     };
 
 
+
+    uint8_t pluginFeature2[] = {
+
+0xE8,BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD,
+0x48,0x8D,0x15,BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD,
+0x48,0x8D,0x8C,0x24,BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD,
+0xE8,BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD,
+0x90,
+0x45,0x33,0xC0,
+0x48,0x8D,0x94,0x24,BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD,
+0x48,0x8D,0x8C,0x24,BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD,
+0xE8,BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD,
+0x8B,0xD8,
+0x48,0x8D,0x8C,0x24,BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD,
+0xE8,BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD,
+0x85,0xDB,
+0x0F,0x84,BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD, BYTEWILDCARD,
+
+//E8 ?? ?? ?? ??
+//48 8D 15 ?? ?? ?? ??
+//48 8D 8C 24 ?? ?? ?? ??
+//E8 ?? ?? ?? ??
+//90
+//45 33 C0
+//48 8D 94 24 ?? ?? ?? ??
+//48 8D 8C 24 ?? ?? ?? ??
+//E8 ?? ?? ?? ??
+//8B D8
+//48 8D 8C 24 ?? ?? ?? ??
+//E8 ?? ?? ?? ??
+//85 DB
+//0F 84 ?? ?? ?? ??
+    //5.2.0中pluginFeature1失效，发现向上匹配也能实现定位
+
+    };
+
     Log("Start Find Plugin Unlock Address...");
     bool anyCodeFinded = false;
     for (size_t i = 0; i + sizeof(pluginFeature) <= _codeMemSize; i++)
@@ -210,9 +268,31 @@ void AddressGenerator::PushUDMPluginUnlockAddr()
             //je指令改为nop
             //uint8_t cmd_nop[6] = { 0x90,0x90,0x90 ,0x90 ,0x90 ,0x90 };
             //memcpy(_codeMem + i, cmd_nop, sizeof(cmd_nop));
-
         }
     }
+
+    //pluginFeature失配，使用pluginFeature2
+    if (false == anyCodeFinded)
+    {
+
+        for (size_t i = 0; i + sizeof(pluginFeature2) <= _codeMemSize; i++)
+        {
+            if (_MatchFeatureCode(_codeMem + i, pluginFeature2, sizeof(pluginFeature2)))
+            {
+
+                //第三方插件和官方插件在同一个地方加载，
+                //我们寄宿到的插件是高斯模糊，首字母G会比流畅调色插件首字母S早
+                //所以高斯模糊加载后，后面的第三方插件是能有效加载的
+                //这个会找到2个地址，在跨越版本时难以找到具体单个的特征，全部改了
+                addrJson["CspAddressRVA"]["UDMPluginUnlockAddrVec"].append(_VA + i+sizeof(pluginFeature2)-6);
+                anyCodeFinded = true;
+                //je指令改为nop
+                //uint8_t cmd_nop[6] = { 0x90,0x90,0x90 ,0x90 ,0x90 ,0x90 };
+                //memcpy(_codeMem + i, cmd_nop, sizeof(cmd_nop));
+            }
+        }
+    }
+
 
     if (anyCodeFinded)
     {

@@ -310,8 +310,8 @@
     <ClCompile Include="..\Common\AddressGenerator\AddressGenerator_TimeLapseExport.cpp">
       <Filter>AddressGenerator</Filter>
     </ClCompile>
-    <ClCompile Include="..\Common\AddressGenerator\AddressGenerator_ToneCurve.cpp">
-      <Filter>AddressGenerator</Filter>
+    <ClCompile Include="ToneCurveLocator.cpp">
+      <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="$(CSPMODPrivateRoot)\PaintColor.cpp">
       <Filter>源文件</Filter>

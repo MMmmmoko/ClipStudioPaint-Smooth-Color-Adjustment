@@ -20,48 +20,8 @@ void ApplyEffects_Dlg::Start()
         return;
     }
 
-    //ui::GlobalManager::Instance().Thread().PostTask(ui::kThreadMisc, [&applyEffects] (){
-    //    applyEffects.DoAction();
-    //    });
-   
-    //ApplyEffectsProgress_Dlg::ShowModalDlg(&applyEffects);
-
-    ////防止用户ALT+4强行关闭窗口？
-    //while (!applyEffects.IsEnd())
-    //{
-    //    SDL_Delay(100);
-    //}
-
-
-
-    //ui::GlobalManager::Instance().Thread().PostTask(ui::kThreadMisc, [&applyEffects] (){
-    //    ApplyEffectsProgress_Dlg::ShowModalDlg(&applyEffects);
-    //    });
-
-
     ApplyEffectsProgress_Dlg::ShowModalDlg(&applyEffects);
-
-
-    //applyEffects.DoAction();
-
-
-
-
-
-
-
-
-    //ApplyEffectsProgress_Dlg::ShowModalDlg(&applyEffects);
-
-    //防止用户ALT+4强行关闭窗口？
-    //while (!applyEffects.IsEnd())
-    //{
-    //    SDL_Delay(100);
-    //}
-
-
 }
-
 #pragma region CHECKFAILED
 
 DString ApplyEffectsCheckFailed_Dlg::GetSkinFolder()
