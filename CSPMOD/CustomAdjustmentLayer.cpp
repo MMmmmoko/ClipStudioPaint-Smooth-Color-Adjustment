@@ -5,6 +5,7 @@
 #include "CSPHelper.h"
 #include "CspData.h"
 #include "CustomAdjustmentPreview.h"
+#include "LayerObject.h"
 #include "NativeCanvasCoordinates.h"
 #include "duilib/duilib.h"
 
@@ -139,7 +140,6 @@ GetLayerProperty getLayerProperty = nullptr;
 CreateUndo createUndo = nullptr;
 SubmitUndo submitUndo = nullptr;
 NotifyChange notifyChange = nullptr;
-const void* controllerRoot = nullptr;
 QueryType originalQueryType = nullptr;
 const void* paletteTypeReturn = nullptr;
 const void* dialogTypeReturn = nullptr;
@@ -198,6 +198,7 @@ struct MenuToken
 static_assert(offsetof(MenuToken, once) == 0x18 && offsetof(MenuToken, id) == 0x20);
 MenuToken helperToken{1, "742DEA58-ED6B-4402-BC11-20DFC6D08040", "cspmodhelpermenu"};
 constexpr wchar_t helperTitle[] = L"流畅调色";
+
 
 bool IsHelperCommand(uint32_t command)
 {
@@ -574,13 +575,9 @@ const AdjustmentLayer* GetAdjustment(const uint8_t* info)
 
 bool GetController(SharedInfo& controller)
 {
-    uintptr_t app = 0;
-    if (!controllerRoot || !CSPMOD::TryGetValue(controllerRoot, &app) || !app ||
-        !CSPMOD::TryGetValue(app + 0x1d0, &controller) || !controller.object || !controller.control)
-        return false;
-
-    // The same shared controller is passed to CSP's native layer actions.
-    return CSPMOD::IsPtrValid(controller.object, 0x108) && CSPMOD::IsPtrValid(controller.control, 16);
+    const auto current = LayerObject::GetCanvasController();
+    controller = {reinterpret_cast<uint8_t*>(current.ptr), reinterpret_cast<void*>(current.ptr_ref)};
+    return controller.object != nullptr;
 }
 
 const AdjustmentLayer* GetSelectedAdjustment(const SharedInfo& controller, OwnedInfo& layer, OwnedInfo& info)
@@ -1100,7 +1097,7 @@ bool InvokeAdjustment(const RegisteredAdjustment& entry)
 int SendMenuCommand(void* sender, uint32_t command, int mode)
 {
     if (IsHelperCommand(command))
-        return CSPHelper::QueueMenu();
+        return originalMenuSendCommand(sender, lookupCommand(tutorialToken), mode);
     if (const auto* entry = FindCommand(command, originalDispatchBinding != nullptr))
         return InvokeAdjustment(*entry);
     return originalMenuSendCommand(sender, command, mode);
@@ -1346,6 +1343,7 @@ void ReadCommandCatalog(CatalogRows* output)
     }
 }
 
+
 bool AppendHelperMenu(const void* parent, uint8_t* menu, size_t count)
 {
     if (!helperMenuReady || count == 0 || count > 256)
@@ -1378,6 +1376,7 @@ bool AppendHelperMenu(const void* parent, uint8_t* menu, size_t count)
     }
     if (!tutorial.value.object || (!hasManual && menuGetCommand(parent) != helpId))
         return false;
+
     if (existing < count)
     {
         // The checked PWMenu layout stores 16-byte shared references in a
@@ -1816,11 +1815,10 @@ void Install()
     createUndo = reinterpret_cast<CreateUndo>(AddressTable::GetAddress("CustomAdjustment_CreateUndo"));
     submitUndo = reinterpret_cast<SubmitUndo>(AddressTable::GetAddress("CustomAdjustment_SubmitUndo"));
     notifyChange = reinterpret_cast<NotifyChange>(AddressTable::GetAddress("CustomAdjustment_NotifyChange"));
-    controllerRoot = AddressTable::GetAddress("CustomAdjustment_ControllerRoot");
     if (!factory || !expectedVtable || !createReturn || !commandToken || !lookupCommand || !dispatchCommand ||
         !dispatchUndo || !undoToken || !queryType || !paletteTypeReturn || !dialogTypeReturn ||
         !setStreams || !setRender || !renderRows || !getFormat || !read32 || !write32 || !getLayer ||
-        !getLayerProperty || !createUndo || !submitUndo || !notifyChange || !controllerRoot)
+        !getLayerProperty || !createUndo || !submitUndo || !notifyChange)
         return;
 
     const UINT createMessage = RegisterWindowMessageW(L"CSPMOD.CustomAdjustment.Create");
@@ -1829,6 +1827,11 @@ void Install()
             reinterpret_cast<void**>(&originalFactory), CSPMOD::_HOOKREG_R11))
     {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Custom adjustment: unable to install the layer factory.");
+        return;
+    }
+    if (!LayerObject::CanvasControllerAvailable())
+    {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Custom adjustment: creation and editing require the native canvas controller.");
         return;
     }
     createAdjustmentMessage = createMessage;

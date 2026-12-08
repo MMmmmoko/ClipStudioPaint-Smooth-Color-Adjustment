@@ -33,6 +33,13 @@ Duilib 的 `Window::OnMouseMoveMsg` 仅在 `!IsCaptured()` 时调用悬浮命中
 
 [六版定位和负向验证](../../out/csp520-address-audit/helper-toolbar/locator-verification.log) · [分派模拟](../../out/csp520-address-audit/helper-toolbar/verify-runtime.log) · [构建日志](../../out/csp520-address-audit/helper-toolbar/release-build.log) · [部署记录](../../out/csp520-address-audit/helper-toolbar/install.log)
 
+#### 2026-12-05 帮助菜单转发
+
+- 用户在 CSP 5.2.1 确认转发后菜单可以正常打开。旧路径在发送入口直接投递插件弹窗，原生帮助菜单仍然活动。两次异常采样均确认插件弹窗的 Win32 owner 为 CSP 主窗口，随后宿主通过 `SetActiveWindow` 恢复主窗口，插件弹窗收到 `WM_KILLFOCUS` 后关闭。延时一秒仍能复现，提前手动关闭原生帮助菜单后弹窗能停留。
+- `SendMenuCommand()` 把「帮助 → 流畅调色」的执行命令换成 `helptutorial` 并交回原生发送函数，保留发送对象和模式。CSP 将该令牌显示为「初步了解」，优动漫显示为「遇到问题」。原生教程入口仍通过 Duilib 的 `PostTask` 打开 CSPMOD 菜单。最终版本已移除诊断记录、占位项和固定延时。
+- 离线复扫确认三版都由同一个命令查询入口解析 `helptutorial`，执行分支比较命令 ID 后同步调用教程入口。CSP 5.2.0 的原生发送函数和教程入口分别为 `0x19F7B80`、`0x3D66D0`，CSP 5.2.1 为 `0x19F7B90`、`0x3D66A0`，优动漫 EX 4.0.5 为 `0x19BD400`、`0x3857D0`。优动漫的令牌和调用点分别为 `0x4B4C4F0`、`0x301B2F`。地址均为 RVA，跨版本以令牌查询及原生教程调用验证。
+- 普通 Release x64 已部署到 CSP 5.2.0、CSP 5.2.1 和优动漫 EX 4.0.5。产物和三处安装文件的 SHA-256 均为 `02D5B6D5A13A676A5DB2B6E5B3391A2FBECE41B2B33B2EBBD274EA2C9E201817`。优动漫已完成离线点位验证，菜单实操待验证。
+
 ## SmoothFilter DLL 加载与菜单注册
 
 - 安装目录中 `AAload.dll` 和 `SmoothFilter_GaussBlur.dll` 的 SHA-256 同为 `17186FE683F4BF2CB8A79A3DF5832D9A82426D4A840982B5BE4F8686C9059427`。它们是同一构建，导出相同的滤镜入口并报告相同的模块 ID。高斯和移动模糊两份源码均已在 `DLL_PROCESS_ATTACH` 加载 `CSPMOD.dll`，因此只要 CSP 实际映射了任一模块，它就具备启动 CSPMOD 的路径。

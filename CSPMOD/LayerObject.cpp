@@ -1,5 +1,6 @@
 #include "CSPMOD.h"
 #include "AddressTable.h"
+#include "CspData.h"
 #include "LayerObject.h"
 
 #include <climits>
@@ -25,7 +26,9 @@ using ReadLabelResource = LayerObject* (*)(LayerObject*);
 using LookupLabel = void (*)(NativeString*, uint32_t, LayerObject*);
 using Merge = int (*)(LayerObject*, const NativeString*, int, int, int*);
 
-const void* controllerRoot = nullptr;
+const void* dispatcherHead = nullptr;
+const void* dispatcherVtable = nullptr;
+const void* applicationVtable = nullptr;
 ReadLayer readCurrent = nullptr;
 ReadLayer readParent = nullptr;
 Select selectLayer = nullptr;
@@ -81,21 +84,9 @@ struct OwnedLayer
     ~OwnedLayer() { Release(value); }
 };
 
-LayerObject GetController()
-{
-    uintptr_t dispatcher = 0;
-    LayerObject controller;
-    // URApplication embeds the dispatcher at +0x148 and owns the canvas model at +0x318.
-    if (!controllerRoot || !CSPMOD::TryGetValue(controllerRoot, &dispatcher) || !dispatcher ||
-        !CSPMOD::TryGetValue(dispatcher + 0x1d0, &controller) || !controller.ptr || !controller.ptr_ref ||
-        !CSPMOD::IsPtrValid(controller.ptr, 0x108) || !CSPMOD::IsPtrValid(controller.ptr_ref, 16))
-        return {};
-    return controller;
-}
-
 bool Run(Action action)
 {
-    auto controller = GetController();
+    auto controller = LayerObject::GetCanvasController();
     if (!action || !controller.ptr)
         return false;
     // These native actions take the shared reference by value and destroy that copy.
@@ -138,7 +129,9 @@ ChildRange GetChildren(const LayerObject& layer)
 
 void LayerObject::Init()
 {
-    controllerRoot = AddressTable::GetAddress("LayerObject_Base");
+    dispatcherHead = AddressTable::GetAddress("CanvasController_DispatcherHead");
+    dispatcherVtable = AddressTable::GetAddress("CanvasController_DispatcherVtable");
+    applicationVtable = AddressTable::GetAddress("CanvasController_ApplicationVtable");
     readCurrent = reinterpret_cast<ReadLayer>(AddressTable::GetAddress("LayerObject_CurrentLayer"));
     readParent = reinterpret_cast<ReadLayer>(AddressTable::GetAddress("LayerObject_Parent"));
     selectLayer = reinterpret_cast<Select>(AddressTable::GetAddress("LayerObject_SelectThisLayer_Func"));
@@ -160,9 +153,56 @@ void LayerObject::Init()
         memcpy(&childrenOffset, count + 10, sizeof(childrenOffset));
 }
 
+bool LayerObject::CanvasControllerAvailable()
+{
+    return dispatcherHead && dispatcherVtable && applicationVtable;
+}
+
+LayerObject LayerObject::GetCanvasController()
+{
+    constexpr uintptr_t dispatcherOffset = 0x148;
+    constexpr uintptr_t controllerOffset = 0x318;
+    constexpr uintptr_t previousOffset = 0x18;
+    constexpr uintptr_t nextOffset = 0x20;
+    const auto host = reinterpret_cast<HWND>(CspData::GetNativeWindowHandle());
+    uintptr_t dispatcher = 0;
+    if (!CanvasControllerAvailable() || !host || GetWindowThreadProcessId(host, nullptr) != GetCurrentThreadId() ||
+        !CSPMOD::TryGetValue(dispatcherHead, &dispatcher))
+        return {};
+
+    // Modal and startup contexts can put their own dispatcher ahead of URApplication's member.
+    for (unsigned depth = 0; dispatcher >= dispatcherOffset && depth < 64; ++depth)
+    {
+        const auto app = dispatcher - dispatcherOffset;
+        const void* table = nullptr;
+        const void* ownerTable = nullptr;
+        if (CSPMOD::TryGetValue(dispatcher, &table) && table == dispatcherVtable &&
+            CSPMOD::TryGetValue(app, &ownerTable) && ownerTable == applicationVtable)
+        {
+            LayerObject controller;
+            MEMORY_BASIC_INFORMATION page{};
+            if (!CSPMOD::TryGetValue(app + controllerOffset, &controller) || !controller.ptr ||
+                !controller.ptr_ref || !CSPMOD::IsPtrValid(controller.ptr, 0x108) ||
+                !VirtualQuery(reinterpret_cast<const void*>(controller.ptr_ref), &page, sizeof(page)) ||
+                page.State != MEM_COMMIT || page.Protect != PAGE_READWRITE ||
+                reinterpret_cast<uintptr_t>(page.BaseAddress) + page.RegionSize - controller.ptr_ref < 16)
+                return {};
+            return controller;
+        }
+
+        uintptr_t previous = 0;
+        uintptr_t next = 0;
+        if (!CSPMOD::TryGetValue(dispatcher + previousOffset, &previous) || !previous || previous == dispatcher ||
+            !CSPMOD::TryGetValue(previous + nextOffset, &next) || next != dispatcher)
+            return {};
+        dispatcher = previous;
+    }
+    return {};
+}
+
 bool LayerObject::ApplyEffectAvailable()
 {
-    return controllerRoot && readCurrent && readParent && selectLayer && duplicateLayer &&
+    return CanvasControllerAvailable() && readCurrent && readParent && selectLayer && duplicateLayer &&
         moveUp && moveDown && mergeSelected && mergeDown && constructString && destroyString &&
         readLabelResource && lookupLabel && mergeLabel &&
         ((childrenOffset == 0x1e0 && groupFlags == 0x1bc) ||
@@ -171,7 +211,7 @@ bool LayerObject::ApplyEffectAvailable()
 
 LayerObject LayerObject::GetCurrentLayer()
 {
-    const auto controller = GetController();
+    const auto controller = GetCanvasController();
     if (!readCurrent || !controller.ptr)
         return {};
     OwnedLayer current;
@@ -181,7 +221,7 @@ LayerObject LayerObject::GetCurrentLayer()
 
 LayerObject LayerObject::GetCurrentRoot()
 {
-    const auto controller = GetController();
+    const auto controller = GetCanvasController();
     if (!readCurrent || !readParent || !controller.ptr)
         return {};
 
@@ -238,7 +278,7 @@ std::wstring_view LayerObject::GetName() const
 
 bool LayerObject::SetSelect() const
 {
-    auto controller = GetController();
+    auto controller = GetCanvasController();
     if (!selectLayer || !controller.ptr || !IsReadable(*this) ||
         !ptr_ref || !CSPMOD::IsPtrValid(ptr_ref, 16))
         return false;
@@ -276,7 +316,7 @@ bool LayerObject::MergeSelect() { return Run(mergeSelected); }
 
 bool LayerObject::MergeDown()
 {
-    auto controller = GetController();
+    auto controller = GetCanvasController();
     if (!ApplyEffectAvailable() || !controller.ptr)
         return false;
 

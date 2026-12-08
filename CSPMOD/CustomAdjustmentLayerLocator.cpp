@@ -368,11 +368,6 @@ bool Locate(const uint8_t* image, uint32_t imageSize, uint32_t textRva, uint32_t
         getInfo.begin, getInfo.end);
     if (properties.size() != 1 || !code.Call(properties.front() + 11))
         return fail("LayerProperty");
-    const auto roots = code.Find("40 53 48 83 EC 20 48 83 3D ?? ?? ?? ?? 00 48 8B D9 74 36 E8 ?? ?? ?? ?? "
-        "8B C8 E8 ?? ?? ?? ?? 85 C0 75 2E 48 8B CB");
-    if (roots.size() != 1 || !code.Relative(roots.front() + 6, 3, 8))
-        return fail("ControllerRoot");
-
     const auto typeQueries = code.Find(compactEditFrame ?
         "48 8D 4C 24 30 E8 ?? ?? ?? ?? 8B F0 48 8D 4D 00 E8 ?? ?? ?? ?? 90 48 8D 55 00 48 8B CF E8" :
         "48 8D 4D 80 E8 ?? ?? ?? ?? 8B F0 48 8D 4D 30 E8 ?? ?? ?? ??");
@@ -451,7 +446,6 @@ bool Locate(const uint8_t* image, uint32_t imageSize, uint32_t textRva, uint32_t
     entries["CustomAdjustment_CreateUndo"] = createUndo;
     entries["CustomAdjustment_SubmitUndo"] = submitUndo;
     entries["CustomAdjustment_NotifyChange"] = notifyChange;
-    entries["CustomAdjustment_ControllerRoot"] = code.Relative(roots.front() + 6, 3, 8);
     entries["CustomAdjustment_QueryType"] = typeQuery;
     entries["CustomAdjustment_PaletteTypeReturn"] = typeQueryReturn;
     entries["CustomAdjustment_DialogTypeReturn"] = dialogQueryReturn;

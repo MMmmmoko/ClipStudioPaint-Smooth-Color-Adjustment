@@ -75,6 +75,81 @@ bool IsWeakLock(const Code& code, const uint8_t* image, uint32_t at, uint32_t ob
 }
 }
 
+bool LayerObject::LocateCanvasController(const uint8_t* image, uint32_t imageSize, uint32_t textRva,
+    uint32_t textSize, uint32_t unwindRva, uint32_t unwindSize, Json::Value& entries, std::ostream& log)
+{
+    const auto fail = [&log] {
+        log << "ERROR: Canvas controller application or dispatcher layout could not be verified.\n";
+        return false;
+    };
+    if (!image || !textRva || textRva >= imageSize || !textSize || textSize > imageSize - textRva ||
+        !unwindRva || unwindRva >= imageSize || unwindSize > imageSize - unwindRva ||
+        !unwindSize || unwindSize % sizeof(FunctionRange))
+        return fail();
+    const Code code(image, imageSize, textRva, textSize,
+        reinterpret_cast<const FunctionRange*>(image + unwindRva), unwindSize / sizeof(FunctionRange));
+
+    uint32_t dispatcherHead = 0;
+    uint32_t dispatcherVtable = 0;
+    uint32_t applicationVtable = 0;
+    // URApplication installs its primary vtable, constructs the keyboard dispatcher at +0x148,
+    // and initializes a shared controller at +0x318/+0x320. The compiler uses RSI or RDI for this.
+    for (const auto site : code.Find("48 8D ?? 48 01 00 00 45 33 C9 33 D2"))
+    {
+        const auto application = code.Containing(site);
+        const auto appRegister = image[site + 2];
+        if (!application.begin || (appRegister != 0x8e && appRegister != 0x8f))
+            continue;
+        const auto appMemoryOperand = appRegister & 0xc7;
+
+        const auto call = site + (code.Match(site + 12, "41 B8 01 00 00 00") ? 18u : 16u);
+        if (call == site + 16 && !code.Match(site + 12, "45 8D ?? 01"))
+            continue;
+        const auto target = code.Call(call);
+        const auto dispatcher = code.Containing(target);
+        if (!dispatcher.begin || dispatcher.begin != target)
+            continue;
+
+        const auto fields = code.Find("4C 89 ?? 18 03 00 00 4C 89 ?? 20 03 00 00 48 8D ?? 28 03 00 00 E8",
+            call + 5, (std::min)(application.end, call + 0x180));
+        if (fields.size() != 1 || (image[fields.front() + 2] & 0xc7) != appMemoryOperand ||
+            image[fields.front() + 2] != image[fields.front() + 9] || image[fields.front() + 16] != appRegister)
+            continue;
+        const auto appVtables = code.Find("48 8D 05 ?? ?? ?? ?? 48 89 ?? ?? 8D ?? C8 00 00 00",
+            application.begin, site);
+        if (appVtables.size() != 1 || image[appVtables.front() + 9] != (appRegister & 7) ||
+            (image[appVtables.front() + 12] & 0xc7) != appMemoryOperand)
+            continue;
+
+        // The dispatcher constructor links the old head as its predecessor and publishes itself.
+        const auto links = Find(code, dispatcher, "49 89 46 18 48 85 C0 74 04 4C 89 70 20 4C 89 35 ?? ?? ?? ?? E8");
+        const auto vtables = Find(code, dispatcher, "48 8D 05 ?? ?? ?? ?? 48 89 01");
+        if (links.size() != 1 || vtables.size() != 1)
+            continue;
+        const auto link = links.front();
+        const auto load = code.Match(link - 7, "48 8B 05 ?? ?? ?? ??") ? link - 7 :
+            code.Match(link - 12, "48 8B 05 ?? ?? ?? ?? 4C 3B F0 74 ??") ? link - 12 : 0;
+        const auto head = code.Relative(link + 13, 3, 7);
+        const auto appVtable = code.Relative(appVtables.front(), 3, 7);
+        const auto dispatcherTable = code.Relative(vtables.front(), 3, 7);
+        if (!head || !appVtable || !dispatcherTable || appVtable == dispatcherTable ||
+            !load || code.Relative(load, 3, 7) != head)
+            continue;
+        if (dispatcherHead)
+            return fail();
+        dispatcherHead = head;
+        dispatcherVtable = dispatcherTable;
+        applicationVtable = appVtable;
+    }
+    if (!dispatcherHead)
+        return fail();
+    entries["CanvasController_DispatcherHead"] = dispatcherHead;
+    entries["CanvasController_DispatcherVtable"] = dispatcherVtable;
+    entries["CanvasController_ApplicationVtable"] = applicationVtable;
+    log << "Canvas controller: verified URApplication and the keyboard dispatcher chain.\n";
+    return true;
+}
+
 bool LayerObject::Locate(const uint8_t* image, uint32_t imageSize, uint32_t textRva, uint32_t textSize,
     uint32_t unwindRva, uint32_t unwindSize, Json::Value& entries, std::ostream& log)
 {
@@ -88,12 +163,6 @@ bool LayerObject::Locate(const uint8_t* image, uint32_t imageSize, uint32_t text
         return fail("PE sections");
     const Code code(image, imageSize, textRva, textSize,
         reinterpret_cast<const FunctionRange*>(image + unwindRva), unwindSize / sizeof(FunctionRange));
-
-    const auto roots = code.Find("40 53 48 83 EC 20 48 83 3D ?? ?? ?? ?? 00 48 8B D9 74 36 E8 ?? ?? ?? ?? "
-        "8B C8 E8 ?? ?? ?? ?? 85 C0 75 2E 48 8B CB");
-    const auto root = roots.size() == 1 ? code.Relative(roots.front() + 6, 3, 8) : 0;
-    if (!root || imageSize - root < sizeof(uintptr_t))
-        return fail("application controller");
 
     // The native up/down wrappers build their undo labels and pass the shared controller to
     // paired mutation functions. Both mutations read the same current layer first.
@@ -282,7 +351,6 @@ bool LayerObject::Locate(const uint8_t* image, uint32_t imageSize, uint32_t text
     if (!mergeSelected)
         return fail("merge selected layers");
 
-    entries["LayerObject_Base"] = root;
     entries["LayerObject_CurrentLayer"] = up->current;
     entries["LayerObject_Parent"] = parent;
     entries["LayerObject_ChildCount"] = childCount;

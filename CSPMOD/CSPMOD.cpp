@@ -1,4 +1,4 @@
-﻿#include<Windows.h>
+#include<Windows.h>
 
 
 #include "CSPMOD.h"
@@ -44,6 +44,7 @@ void CSPMOD::OnAttachCSP( uintptr_t moduleHandle)
     if (!AddressTable::LoadOrBuild())
         return;
 
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1", SDL_HINT_OVERRIDE);
 	bool initResult=SDL_Init(SDL_INIT_VIDEO);
 	ASSERT(initResult &&"SDL Video Init Failed!");
 
@@ -69,6 +70,7 @@ void CSPMOD::OnAttachCSP( uintptr_t moduleHandle)
 
 	CSPHelper::Init();
 	CspData::Init();
+	LayerObject::Init();
 	CustomAdjustmentLayer::InstallHelperCommand();
 	TA_HSV::Init();
 	TA_ColorBalance::Init();
@@ -79,7 +81,6 @@ void CSPMOD::OnAttachCSP( uintptr_t moduleHandle)
 #endif
 	CustomAdjustmentLayer::Install();
 	TimeLapseExport_hook::Init();
-	LayerObject::Init();
 	FreeTransform::Install();
 	SimplifyLayerPalette::Install();
 

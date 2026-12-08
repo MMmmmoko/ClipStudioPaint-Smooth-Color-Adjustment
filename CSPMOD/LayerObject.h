@@ -9,11 +9,16 @@ namespace Json { class Value; }
 class LayerObject
 {
 public:
+    static bool LocateCanvasController(const uint8_t* image, uint32_t imageSize, uint32_t textRva,
+        uint32_t textSize, uint32_t unwindRva, uint32_t unwindSize, Json::Value& entries, std::ostream& log);
     static bool Locate(const uint8_t* image, uint32_t imageSize, uint32_t textRva, uint32_t textSize,
         uint32_t unwindRva, uint32_t unwindSize, Json::Value& entries, std::ostream& log);
     static void Init();
+    static bool CanvasControllerAvailable();
     static bool ApplyEffectAvailable();
 
+    // The host UI thread borrows this reference from the main application.
+    static LayerObject GetCanvasController();
     static LayerObject GetCurrentLayer();
     static LayerObject GetCurrentRoot();
 

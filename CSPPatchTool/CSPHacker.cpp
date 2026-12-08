@@ -396,16 +396,16 @@ bool CSPHacker::DoJumpHideWindowText()
 
         //4.1.4之前的特征
        //7E ,57
-       // ,48 ,8D ,8D ,58 ,02 ,00 ,00
+       // ,48 ,8D ,8D  ,?? ,?? ,?? ,??
        // ,E8 ,?? ,?? ,?? ,??
        // ,85 ,C0
        // ,7E ,34
        // ,48 ,8D ,15 ,?? ,?? ,?? ,??
-       // ,48 ,8D ,8D ,50 ,05 ,00 ,00
+       // ,48 ,8D ,8D ,?? ,?? ,?? ,??
        // ,E8 ,?? ,?? ,?? ,??
        // ,90
-       // ,48 ,8D ,95 ,50 ,05 ,00 ,00
-       // ,48 ,8D ,8D ,58 ,02 ,00 ,00
+       // ,48 ,8D ,95 ,?? ,?? ,?? ,??
+       // ,48 ,8D ,8D ,?? ,?? ,?? ,??
        // ,E8 ,?? ,?? ,?? ,??
     };
 
@@ -429,6 +429,126 @@ bool CSPHacker::DoJumpHideWindowText()
         }
     }
 
+
+
+    const size_t i = [&]() -> size_t {
+        const auto* code = _codeMem;
+        const size_t size = _codeMemSize;
+
+        auto read32 = [&](size_t offset) {
+            int32_t value;
+            std::memcpy(&value, code + offset, sizeof(value));
+            return value;
+            };
+
+        auto take = [&](size_t& offset, std::initializer_list<uint8_t> bytes) {
+            if (bytes.size() > size - offset ||
+                std::memcmp(code + offset, bytes.begin(), bytes.size()) != 0)
+                return false;
+            offset += bytes.size();
+            return true;
+            };
+
+        auto readCall = [&](size_t& offset) -> size_t {
+            if (size - offset < 5 || code[offset] != 0xE8)
+                return size;
+            const int64_t target = static_cast<int64_t>(offset) + 5 + read32(offset + 1);
+            offset += 5;
+            return target >= 0 && static_cast<uint64_t>(target) < size
+                ? static_cast<size_t>(target) : size;
+            };
+
+        auto readStackLea = [&](size_t& offset, uint8_t reg, int32_t& slot) {
+            if (size - offset < 4 || code[offset] != 0x48 || code[offset + 1] != 0x8D)
+                return false;
+
+            const uint8_t modrm = code[offset + 2];
+            if (modrm == (0x45 | (reg << 3))) {
+                slot = static_cast<int8_t>(code[offset + 3]);
+                offset += 4;
+                return true;
+            }
+            if (modrm == (0x85 | (reg << 3)) && size - offset >= 7) {
+                slot = read32(offset + 3);
+                offset += 7;
+                return true;
+            }
+            return false;
+            };
+
+        auto jumpsTo = [&](size_t branch, size_t target) {
+            return static_cast<int64_t>(branch) + 2 + static_cast<int8_t>(code[branch + 1])
+                == static_cast<int64_t>(target);
+            };
+
+        constexpr uint8_t rcx = 1;
+        constexpr uint8_t rdx = 2;
+        for (size_t branch = 7; branch < size && size - branch >= 2; ++branch) {
+            if (code[branch] != 0x7E && code[branch] != 0xEB)
+                continue;
+
+            // 外层跳转前是 call Length 和 test eax, eax。
+            size_t offset = branch - 7;
+            const size_t length = readCall(offset);
+            size_t lengthBody = length;
+            if (length == size || !take(offset, { 0x85, 0xC0 }) ||
+                !take(lengthBody, { 0x8B, 0x41, 0x18, 0xC3 }))
+                continue;
+
+            offset = branch + 2;
+            int32_t titleSlot, spaceSlot, slot;
+            if (!readStackLea(offset, rcx, titleSlot) ||
+                readCall(offset) != length || !take(offset, { 0x85, 0xC0 }))
+                continue;
+
+            const size_t innerBranch = offset;
+            if (size - offset < 2 || code[offset] != 0x7E)
+                continue;
+            offset += 2;
+
+            // lea rdx, [rip+disp32] 引用的字面量位于 .rdata。
+            if (!take(offset, { 0x48, 0x8D, 0x15 }) || size - offset < 4)
+                continue;
+            offset += 4;
+
+            // 构造空格临时对象，确认追加操作引用同一组栈槽。
+            if (!readStackLea(offset, rcx, spaceSlot) || readCall(offset) == size ||
+                !take(offset, { 0x90 }) ||
+                !readStackLea(offset, rdx, slot) || slot != spaceSlot ||
+                !readStackLea(offset, rcx, slot) || slot != titleSlot)
+                continue;
+
+            const size_t append = readCall(offset);
+            if (append == size || !take(offset, { 0x90 }) ||
+                !readStackLea(offset, rcx, slot) || slot != spaceSlot ||
+                readCall(offset) == size)
+                continue;
+
+            // 内层跳到追加后缀，外层跳到提交标题。
+            if (!jumpsTo(innerBranch, offset) ||
+                !readStackLea(offset, rdx, slot) ||
+                !readStackLea(offset, rcx, slot) || slot != titleSlot ||
+                readCall(offset) != append)
+                continue;
+
+            size_t appendBody = append;
+            if (jumpsTo(branch, offset) && readStackLea(offset, rdx, slot) &&
+                slot == titleSlot &&
+                take(appendBody, { 0x48, 0x8B, 0x42, 0x08, 0x48, 0x85, 0xC0, 0x75, 0x04,
+                                  0x48, 0x8D, 0x42, 0x20, 0x44, 0x8B, 0x42, 0x18,
+                                  0x48, 0x8B, 0xD0, 0xE9 }))
+                return branch;
+        }
+
+        return 0;
+        }();
+
+
+    if (0 != i)
+    {
+        *(_codeMem + i) = 0xEB;
+        return true;
+    }
     return false;
 }
 

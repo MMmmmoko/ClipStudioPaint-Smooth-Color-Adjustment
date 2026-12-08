@@ -2,7 +2,7 @@
 
 namespace UpdateCheck
 {
-inline constexpr char CurrentTag[] = "c5.1.5-m3.0.2";
+inline constexpr char CurrentTag[] = "c5.2.1-m3.1.2";
 
 void Start();
 }

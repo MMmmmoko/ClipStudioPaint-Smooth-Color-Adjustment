@@ -21,9 +21,9 @@ namespace
 {
 // Increment when the address table format or locator results change.
 #ifdef CSPMOD_PRIVATE
-constexpr unsigned tableSchema = 55;
+constexpr unsigned tableSchema = 57;
 #else
-constexpr unsigned tableSchema = 56;
+constexpr unsigned tableSchema = 58;
 #endif
 constexpr auto tableName = L"CSPAddrTable.json";
 constexpr auto logName = L"CSPAddrTable.build.log";
@@ -183,6 +183,9 @@ bool AddressTable::LoadOrBuild()
     std::ostringstream featureLog;
     Json::Value verifiedFeatures(Json::objectValue);
     const auto& unwind = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    const bool canvasControllerReady = LayerObject::LocateCanvasController(image, static_cast<uint32_t>(ins.imageSize),
+        text->VirtualAddress, static_cast<uint32_t>(textSize), unwind.VirtualAddress, unwind.Size,
+        verifiedFeatures, featureLog);
     const bool layerObjectsReady = LayerObject::Locate(image, static_cast<uint32_t>(ins.imageSize),
         text->VirtualAddress, static_cast<uint32_t>(textSize), unwind.VirtualAddress, unwind.Size,
         verifiedFeatures, featureLog);
@@ -251,7 +254,7 @@ bool AddressTable::LoadOrBuild()
     for (const auto& name : verifiedFeatures.getMemberNames())
         entries[name] = verifiedFeatures[name];
     log << featureLog.str();
-    if (!layerObjectsReady || !freeTransformReady || !levelsReady || !toneCurveReady ||
+    if (!canvasControllerReady || !layerObjectsReady || !freeTransformReady || !levelsReady || !toneCurveReady ||
         !customAdjustmentReady || !customAdjustmentNavigationReady ||
         !customAdjustmentMenuReady ||
         !customAdjustmentCatalogReady || !customAdjustmentBindingsReady)
